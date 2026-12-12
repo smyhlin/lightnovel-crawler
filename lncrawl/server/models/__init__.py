@@ -8,6 +8,7 @@ constructs the pydantic models a given caller actually touches. The
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from ...core.catalog import AppInfo, CrawlerIndex, CrawlerInfo, SourceItem
     from .activity import UserActivityStats
     from .announcement import AnnouncementCreateRequest, AnnouncementUpdateRequest
     from .config import ConfigProperty, ConfigSection, ConfigUpdateRequest
@@ -35,16 +36,7 @@ if TYPE_CHECKING:
     from .library import LibraryCreateRequest, LibraryItem, LibraryUpdateRequest
     from .novel import ReadChapterResponse
     from .pagination import Paginated
-    from .sources import (
-        AppInfo,
-        CrawlerIndex,
-        CrawlerInfo,
-        CrawlerTestRequest,
-        PRCreateRequest,
-        PRResponse,
-        SourceDiagnosis,
-        SourceItem,
-    )
+    from .sources import CrawlerTestRequest, PRCreateRequest, PRResponse, SourceDiagnosis
     from .user import (
         CreateRequest,
         ForgotPasswordRequest,
@@ -157,14 +149,14 @@ _LAZY: dict[str, str] = {
     "LibraryUpdateRequest": ".library",
     "ReadChapterResponse": ".novel",
     "Paginated": ".pagination",
-    "AppInfo": ".sources",
-    "CrawlerIndex": ".sources",
-    "CrawlerInfo": ".sources",
+    "AppInfo": "...core.catalog",
+    "CrawlerIndex": "...core.catalog",
+    "CrawlerInfo": "...core.catalog",
     "CrawlerTestRequest": ".sources",
     "PRCreateRequest": ".sources",
     "PRResponse": ".sources",
     "SourceDiagnosis": ".sources",
-    "SourceItem": ".sources",
+    "SourceItem": "...core.catalog",
     "CreateRequest": ".user",
     "ForgotPasswordRequest": ".user",
     "LoginRequest": ".user",

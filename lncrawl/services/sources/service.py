@@ -3,16 +3,17 @@ import logging
 from pathlib import Path
 from threading import Event, Thread
 import traceback
-from typing import Dict, List, Optional, Type
+from typing import TYPE_CHECKING, Dict, List, Optional, Type
 from urllib.parse import urlsplit
 
 from scraper import LAYERS, extract_host
 
+from ... import is_workspace
 from ...context import ctx
 from ...core import Crawler
+from ...core.catalog import CrawlerIndex, CrawlerInfo, SourceItem
 from ...core.tiers import LEGACY, TIERS, describe, outranks
 from ...exceptions import AbortedException, ServerError, ServerErrors
-from ...server.models import CrawlerIndex, CrawlerInfo, SourceDiagnosis, SourceItem
 from ...utils.event_lock import EventLock
 from ...utils.fts_store import FTSStore
 from ...utils.text_tools import normalize
@@ -24,8 +25,9 @@ from .helper import (
     load_offline_source,
     save_source,
 )
-from .spec_tier import load_specs
-from .tester import run_crawler_test
+
+if TYPE_CHECKING:
+    from ...server.models import SourceDiagnosis
 
 logger = logging.getLogger(__name__)
 
@@ -86,8 +88,12 @@ class Sources:
             if sync_remote:
                 self.update()
 
-        self._loader = Thread(target=loader, daemon=True)
-        self._loader.start()
+        if is_workspace:
+            # Fail the command on a broken index, not a detached loader thread.
+            self.load_index(load_offline_source(check_user=False))
+        else:
+            self._loader = Thread(target=loader, daemon=True)
+            self._loader.start()
 
     def update(self, ignore_cache=False) -> None:
         try:
@@ -148,13 +154,10 @@ class Sources:
                 self.info.clear()
                 self.crawlers.clear()
                 self.sources.clear()
-                self.load_crawlers(
-                    *ctx.config.crawler.local_sources.glob("**/*.py"),
-                    *ctx.config.crawler.user_sources.glob("**/*.py"),
-                )
-
-                # load the new specs tier
-                self.load_specs()
+                self.load_crawlers(*ctx.config.crawler.local_sources.glob("**/*.py"))
+                if not is_workspace:
+                    self.load_crawlers(*ctx.config.crawler.user_sources.glob("**/*.py"))
+                    self.load_specs()
 
                 self.log_tier_tally()
         except AbortedException:
@@ -172,6 +175,8 @@ class Sources:
         Silent when the definitions directory or the interpreter is absent, which is the state
         every checkout is in until both exist. lncrawl then behaves exactly as it did before.
         """
+        from .spec_tier import load_specs
+
         for crawler in load_specs(ctx.config.crawler.spec_sources).values():
             if self._signal.is_set():
                 return
@@ -285,7 +290,7 @@ class Sources:
         source = self.get_source(domain)
         return self.info[source.crawler_id]
 
-    def diagnose(self, domain: str) -> SourceDiagnosis:
+    def diagnose(self, domain: str) -> "SourceDiagnosis":
         """Why *domain* is or is not working.
 
         Reports a rejection rather than refusing on one, unlike every crawl path — a
@@ -302,6 +307,8 @@ class Sources:
 
         url = source.url if source else f"https://{domain}/"
         health = ctx.health.reasons(domain)
+        from ...server.models import SourceDiagnosis
+
         result = SourceDiagnosis(
             domain=domain,
             url=url,
@@ -415,6 +422,8 @@ class Sources:
         return crawler
 
     async def test_source(self, url: str, content: str):
+        from .tester import run_crawler_test
+
         # WARNING: This function executes arbitrary Python source code directly in the
         # running process. It is intended solely for trusted developer use. Never pass
         # unverified or user-supplied content — doing so is a critical security risk

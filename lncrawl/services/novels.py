@@ -1,5 +1,7 @@
+from __future__ import annotations
+
 import shutil
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 import sqlmodel as sq
 
@@ -17,7 +19,9 @@ from ..dao import (
     VolumeTranslation,
 )
 from ..exceptions import ServerErrors
-from ..server.models import Paginated
+
+if TYPE_CHECKING:
+    from ..server.models import Paginated
 
 
 class NovelService:
@@ -34,6 +38,8 @@ class NovelService:
         min_chapters: int = 0,
         sort: NovelSort = NovelSort.updated,
     ) -> Paginated[Novel]:
+        from ..server.models import Paginated
+
         with ctx.db.session() as sess:
             stmt = sq.select(Novel)
             cnt = sq.select(sq.func.count()).select_from(Novel)

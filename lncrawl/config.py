@@ -11,9 +11,9 @@ import time
 from typing import Annotated, Any, Callable, List, Optional, Tuple, Type, TypeVar, cast
 import uuid
 
-import dotenv
 import typer
 
+from . import is_workspace
 from .utils import proxy_tools
 from .utils.proxy_tools import ProxyExit
 
@@ -157,10 +157,16 @@ def _update(target: dict, source: dict) -> dict:
 # ------------------------------------------------------------------ #
 class Config(object):
     def __init__(self) -> None:
-        dotenv.load_dotenv()
         self.config_file: Path | None = None
         self._data: dict[str, Any] = {}
-        _traverse(self)
+        if is_workspace:
+            # No ambient .env or initialization of server settings and secrets.
+            _traverse(self.crawler)
+        else:
+            import dotenv
+
+            dotenv.load_dotenv()
+            _traverse(self)
         self._defaults = self._data.copy()
 
     @cached_property
@@ -217,10 +223,13 @@ class Config(object):
         if not file and env_file:
             file = Path(env_file)
 
+        explicit_file = file is not None
         file = file or DEFAULT_CONFIG_FILE
         if file == self.config_file:
             return
 
+        if is_workspace and explicit_file and not file.is_file():
+            raise FileNotFoundError(file)
         if file.is_file():
             try:
                 source = json.loads(file.read_text(encoding="utf-8"))
@@ -235,13 +244,16 @@ class Config(object):
                 if new_deprecated:
                     self._data["__deprecated__"] = new_deprecated
             except Exception:
+                if is_workspace:
+                    raise
                 logger.error(f"Failed to load config file: {file}", exc_info=True)
                 return
 
         self.config_file = file
         logger.info(f"Config file: {file}")
 
-        self.save()
+        if not is_workspace:
+            self.save()
 
     def save(self) -> None:
         if not self.config_file:

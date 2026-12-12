@@ -40,10 +40,6 @@ class GithubClient:
         return self._gh
 
     @staticmethod
-    def get_remote_view_link(file_path: str, branch: str = _DEFAULT_BRANCH):
-        return f"https://github.com/{_GITHUB_REPO}/blob/{branch}/{file_path.strip('/')}"
-
-    @staticmethod
     def get_remote_edit_link(file_path: str, branch: str = _DEFAULT_BRANCH):
         return f"https://github.com/{_GITHUB_REPO}/edit/{branch}/{file_path.strip('/')}"
 

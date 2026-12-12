@@ -88,6 +88,36 @@ lsp = [
 ]
 
 [dependency-groups]
+# Only this group is installed in the Ranobe Workspace worker. Its versions
+# resolve alongside the full distribution in the same uv.lock.
+workspace = [
+  "base58",
+  "beautifulsoup4",
+  "brotli",
+  "colorama",
+  "cryptography",
+  "ebooklib",
+  "exejs",
+  "html5lib",
+  "humanize",
+  "lncrawl-scraper",
+  "lxml",
+  "pillow",
+  "pycryptodome",
+  "pydantic",
+  "pyease-grpc",
+  "python-box",
+  "python-dateutil",
+  "python-slugify",
+  "readability-lxml",
+  "regex",
+  "requests",
+  "rich",
+  "sqlmodel",
+  "tqdm",
+  "typer",
+  "zstd",
+]
 dev = [
   "grpcio-tools<=1.78.0",
   "lxml-stubs>=0.5.0",

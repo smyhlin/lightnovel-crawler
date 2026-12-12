@@ -1,11 +1,16 @@
-from typing import List, Optional
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, List, Optional
 
 import sqlmodel as sq
 
 from ..context import ctx
 from ..core import Volume as CrawlerVolume
-from ..dao import LanguageCode, User, UserRole, Volume, VolumeTranslation
+from ..dao import LanguageCode, UserRole, Volume, VolumeTranslation
 from ..exceptions import ServerErrors
+
+if TYPE_CHECKING:
+    from ..dao import User
 
 
 class VolumeService:

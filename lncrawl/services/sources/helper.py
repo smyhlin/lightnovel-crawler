@@ -11,8 +11,8 @@ from scraper import extract_host, validate_url
 
 from ...context import ctx
 from ...core import Crawler
+from ...core.catalog import CrawlerIndex, CrawlerInfo, SourceItem
 from ...core.tiers import LEGACY
-from ...server.models import CrawlerIndex, CrawlerInfo, SourceItem
 from ...utils.log_sink import replace_logger
 from ...utils.time_utils import current_timestamp
 

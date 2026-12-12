@@ -4,6 +4,9 @@ from contextlib import suppress
 import os
 import sys
 
+# The Worker distribution stages its own package entry point.
+is_workspace = False
+
 # For encoding
 with suppress(Exception):
     reconfigure = getattr(sys.stdout, "reconfigure", None)

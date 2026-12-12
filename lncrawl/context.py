@@ -3,6 +3,8 @@ import logging
 from pathlib import Path
 from typing import Optional, Union
 
+from . import is_workspace
+
 logger = logging.getLogger(__name__)
 
 
@@ -242,9 +244,10 @@ class __AppContext__:
         self.logger.setup(log_level)
         self.config.load(config_file)
         self.db.bootstrap(reset_db_on_failure)
-        self.users.setup_admin()
-        self.secrets.setup_secret()
-        self.sources.load(sync_remote_index)
+        if not is_workspace:
+            self.users.setup_admin()
+            self.secrets.setup_secret()
+        self.sources.load(sync_remote_index and not is_workspace)
 
 
 ctx = __AppContext__()

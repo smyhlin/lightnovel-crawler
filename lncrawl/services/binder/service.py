@@ -4,43 +4,26 @@ import shutil
 from threading import Event
 from typing import Callable, Dict, Optional, Set
 
+from ... import is_workspace
 from ...context import ctx
 from ...dao import Artifact, LanguageCode, OutputFormat
 from ...exceptions import ServerErrors
 from ...utils.file_tools import safe_filename
-from .calibre import convert_epub, is_calibre_available
 from .epub import make_epub
-from .json import make_json
-from .text import make_text
 
 logger = logging.getLogger(__name__)
 
-requires_zip = set(
-    [
-        OutputFormat.json,
-        OutputFormat.text,
-    ]
-)
-archive_maker: Dict[OutputFormat, Callable[..., None]] = {
-    OutputFormat.json: make_json,
-    OutputFormat.text: make_text,
-    OutputFormat.epub: make_epub,
-    OutputFormat.docx: convert_epub,
-    OutputFormat.mobi: convert_epub,
-    OutputFormat.pdf: convert_epub,
-    OutputFormat.rtf: convert_epub,
-    OutputFormat.azw3: convert_epub,
-    OutputFormat.fb2: convert_epub,
-    OutputFormat.lit: convert_epub,
-    OutputFormat.lrf: convert_epub,
-    OutputFormat.pdb: convert_epub,
-    OutputFormat.rb: convert_epub,
-    OutputFormat.tcr: convert_epub,
-    OutputFormat.htmlz: convert_epub,
-    OutputFormat.kepub: convert_epub,
-    OutputFormat.pmlz: convert_epub,
-    OutputFormat.snb: convert_epub,
-}
+requires_zip = {OutputFormat.json, OutputFormat.text}
+archive_maker: Dict[OutputFormat, Callable[..., None]] = {OutputFormat.epub: make_epub}
+if not is_workspace:
+    from .calibre import convert_epub
+    from .json import make_json
+    from .text import make_text
+
+    archive_maker[OutputFormat.json] = make_json
+    archive_maker[OutputFormat.text] = make_text
+    for fmt in OutputFormat:
+        archive_maker.setdefault(fmt, convert_epub)
 
 
 class BinderService:
@@ -49,14 +32,17 @@ class BinderService:
 
     @cached_property
     def depends_on_epub(self) -> Set[OutputFormat]:
-        return set([k for k, v in archive_maker.items() if v == convert_epub])
+        return set(archive_maker) - requires_zip - {OutputFormat.epub}
 
     @cached_property
     def available_formats(self) -> Set[OutputFormat]:
-        all_formats = set(OutputFormat)
-        if is_calibre_available():
-            return all_formats
-        return all_formats - self.depends_on_epub
+        all_formats = set(archive_maker)
+        if not is_workspace:
+            from .calibre import is_calibre_available
+
+            if not is_calibre_available():
+                return all_formats - self.depends_on_epub
+        return all_formats
 
     def make_artifact(
         self,
@@ -70,7 +56,7 @@ class BinderService:
         volume: Optional[int] = None,
         signal=Event(),
     ) -> Artifact:
-        make = archive_maker[format]
+        make = archive_maker.get(format)
         if not callable(make):
             raise ServerErrors.format_not_available
 
@@ -101,9 +87,10 @@ class BinderService:
             file = ctx.files.resolve(artifact.output_file)
             if file.is_file():
                 artifact.file_size = file.stat().st_size
-            with ctx.db.session() as sess:
-                sess.add(artifact)
-                sess.commit()
-                return artifact
+            if not is_workspace:
+                with ctx.db.session() as sess:
+                    sess.add(artifact)
+                    sess.commit()
+            return artifact
         finally:
             shutil.rmtree(working_dir, True)

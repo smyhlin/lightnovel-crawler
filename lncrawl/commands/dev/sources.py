@@ -5,6 +5,7 @@ from rich import print
 from rich.markup import escape
 import typer
 
+from ... import is_workspace
 from ...context import ctx
 from ...core import Crawler
 from ...core.legacy import LegacyCrawler
@@ -42,7 +43,10 @@ LEGACY_SURFACE: Tuple[str, ...] = (
 
 def _source_files() -> List[Path]:
     files: List[Path] = []
-    for root in [ctx.config.crawler.local_sources, ctx.config.crawler.user_sources]:
+    roots = [ctx.config.crawler.local_sources]
+    if not is_workspace:
+        roots.append(ctx.config.crawler.user_sources)
+    for root in roots:
         if root.is_dir():
             files.extend(sorted(root.glob("**/*.py")))
     return files

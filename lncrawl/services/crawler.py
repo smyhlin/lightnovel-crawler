@@ -9,6 +9,7 @@ from typing import List, Optional, Union
 from pydantic import HttpUrl
 from scraper import extract_host
 
+from .. import is_workspace
 from ..context import ctx
 from ..core import Chapter as CrawlerChapter, Crawler, Novel as CrawlerNovel, SearchResult
 from ..core.tiers import describe, is_stale, stamp
@@ -53,7 +54,7 @@ class CrawlerService:
     @contextmanager
     def prepare_crawler(
         self,
-        user_id: str,
+        user_id: Optional[str],
         url: str,
         signal: Optional[Event] = None,
         custom_crawler: Optional[Crawler] = None,
@@ -71,7 +72,7 @@ class CrawlerService:
             # login
             can_login = getattr(crawler, "can_login", False)
             logged_in = getattr(crawler, "__logged_in__", False)
-            if can_login and not logged_in:
+            if user_id is not None and can_login and not logged_in:
                 login = ctx.secrets.get_login(user_id, url)
                 if login:
                     crawler.login(login.username, login.password)
@@ -88,7 +89,7 @@ class CrawlerService:
 
     def fetch_novel(
         self,
-        user_id: str,
+        user_id: Optional[str],
         url: Union[str, HttpUrl],
         signal: Optional[Event] = None,
         custom: Optional[Crawler] = None,
@@ -139,10 +140,10 @@ class CrawlerService:
             novel.chapter_count = len(model.chapters)
 
             # detect novel language
-            sample = f"{model.title}\n{model.synopsis or ''}".strip()
-            language = ctx.translator.detect_language(sample)
-            if not language:
-                language = model.language or crawler.language
+            language = model.language or crawler.language
+            if not is_workspace:
+                sample = f"{model.title}\n{model.synopsis or ''}".strip()
+                language = ctx.translator.detect_language(sample) or language
             novel.language = _normalize_language(language)
 
             # update novel extra
@@ -155,11 +156,10 @@ class CrawlerService:
                 sess.merge(novel)
                 sess.commit()
 
-            # keep the recommendation title index in sync
-            ctx.recommendations.index_add(novel.id, novel.title)
-
-            # add or update tags (vocabulary + normalized associations)
-            ctx.tags.set_novel_tags(novel.id, novel.tags)
+            if not is_workspace:
+                # Only a persistent library needs search indexes and tag associations.
+                ctx.recommendations.index_add(novel.id, novel.title)
+                ctx.tags.set_novel_tags(novel.id, novel.tags)
 
             # add or update volumes
             ctx.volumes.sync(novel.id, model.volumes)
@@ -183,7 +183,7 @@ class CrawlerService:
 
     def fetch_chapter(
         self,
-        user_id: str,
+        user_id: Optional[str],
         chapter_id: str,
         signal: Optional[Event] = None,
         custom: Optional[Crawler] = None,
@@ -228,8 +228,9 @@ class CrawlerService:
             ctx.files.save_text(chapter.content_file, body)
 
             # detect language from chapter (strong signal)
-            language = ctx.translator.detect_language(body)
-            language = _normalize_language(language)
+            language = (
+                None if is_workspace else _normalize_language(ctx.translator.detect_language(body))
+            )
             if language and novel.language != language:
                 novel.language = language
                 with ctx.db.session() as sess:
@@ -289,7 +290,7 @@ class CrawlerService:
 
     def fetch_image(
         self,
-        user_id: str,
+        user_id: Optional[str],
         image_id: str,
         signal: Optional[Event] = None,
         custom: Optional[Crawler] = None,

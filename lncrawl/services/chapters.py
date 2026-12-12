@@ -1,15 +1,20 @@
+from __future__ import annotations
+
 from itertools import islice
-from typing import Any, Dict, Iterable, List, NamedTuple, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, NamedTuple, Optional
 
 from sqlalchemy.dialects.postgresql import JSONB
 import sqlmodel as sq
 
 from ..context import ctx
 from ..core import Chapter as CrawlerChapter, PageSoup
-from ..dao import Chapter, Job, LanguageCode, User, Volume
+from ..dao import Chapter, LanguageCode, Volume
 from ..dao.chapter import ChapterTranslation
 from ..exceptions import ServerErrors
-from ..server.models import Paginated, ReadChapterResponse
+
+if TYPE_CHECKING:
+    from ..dao import Job, User
+    from ..server.models import Paginated, ReadChapterResponse
 
 # An empty body still compresses to a frame of a few bytes, so size cannot decide
 # emptiness on its own — but it rules a file out without opening it, which is what keeps
@@ -70,6 +75,8 @@ class ChapterService:
         is_crawled: Optional[bool] = None,
         language: Optional[LanguageCode] = None,
     ) -> Paginated[Chapter]:
+        from ..server.models import Paginated
+
         with ctx.db.session() as sess:
             stmt = sq.select(Chapter)
             cnt = sq.select(sq.func.count()).select_from(Chapter)
@@ -113,6 +120,7 @@ class ChapterService:
         is_crawled: Optional[bool] = None,
         descending: bool = False,
         limit: Optional[int] = None,
+        offset: int = 0,
     ) -> List[str]:
         with ctx.db.session() as sess:
             stmt = sq.select(Chapter.id)
@@ -126,6 +134,8 @@ class ChapterService:
                 stmt = stmt.order_by(sq.col(Chapter.serial).desc())
             else:
                 stmt = stmt.order_by(sq.col(Chapter.serial).asc())
+            if offset:
+                stmt = stmt.offset(offset)
             if limit:
                 stmt = stmt.limit(limit)
             items = sess.exec(stmt).all()
@@ -274,6 +284,8 @@ class ChapterService:
         auto_fetch: Optional[bool] = None,
         language: Optional[LanguageCode] = None,
     ) -> ReadChapterResponse:
+        from ..server.models import ReadChapterResponse
+
         if auto_fetch is None:
             auto_fetch = ctx.tier.auto_fetch_enabled(user)
 

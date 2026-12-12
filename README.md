@@ -1,3 +1,57 @@
+# Ranobe Workspace — headless crawler
+
+This fork packages the crawler as a **one-job EPUB engine for the Ranobe Workspace Worker**.
+Use `Dockerfile.workspace` from the root of this checkout, not the upstream server image,
+PyPI package or desktop installer.
+
+```bash
+docker build -f Dockerfile.workspace -t ranobe-lncrawl .
+docker run --rm --network none ranobe-lncrawl python -m lncrawl dev check-sources
+docker run --rm ranobe-lncrawl python -m lncrawl crawl --help
+```
+
+To download a novel you have permission to access, set `URL` to its details page on a
+supported site. Give each job a **new private directory** and mount it at `/data`:
+
+```bash
+job=$(mktemp -d)
+docker run --rm --user "$(id -u):$(id -g)" -v "$job:/data" ranobe-lncrawl \
+  python -m lncrawl crawl "$URL" -f epub --all
+```
+
+For a chapter range use `--range START END` instead of `--all`. Both endpoints are
+inclusive, counting from 1 in the source's chapter list. For example, to fetch chapters
+5 through 12 with the Worker-style invocation:
+
+```bash
+job=$(mktemp -d)
+docker run --rm --user "$(id -u):$(id -g)" -v "$job:/data" ranobe-lncrawl \
+  python -m lncrawl crawl --noin --range 5 12 -f epub --rate-limit 1 -- "$URL"
+```
+
+`--first N` and `--last N` also work. The command prints the EPUB path under
+`/data/novels/<id>/artifacts/`. Keep the EPUB and discard the job directory when done;
+it also contains temporary download data. The engine uses the bundled source catalog
+without syncing remote code. It has no interactive prompts, server, desktop UI, accounts,
+mail, translation service or language server. Its SQLite scratch space is private to
+the process and does not connect to an existing library.
+
+For Compose, set `build.context` to this checkout and `build.dockerfile` to
+`Dockerfile.workspace`. The image supplies `/opt/lncrawl/.venv/bin/python` (Python 3.14)
+on `PATH`, `/opt/lncrawl/sources/_index.json`, and no fixed entrypoint. A Worker can
+override the command and set `LNCRAWL_DATA_PATH` and `LNCRAWL_CONFIG` per job.
+The `workspace` dependency group is frozen in `uv.lock`; update it with
+`uv lock --python 3.14` when crawler imports change. The Dockerfile-specific allowlist
+selects engine files, and `workspace/lncrawl/` supplies the headless entry point and
+scratch storage. A normal development checkout still runs the full upstream application.
+
+---
+
+## Upstream distribution and development reference
+
+The installation, UI and server instructions below describe the original full distribution,
+not the Ranobe Workspace image.
+
 <div align="center">
 
 <img src="https://raw.githubusercontent.com/lncrawl/lightnovel-crawler/master/res/lncrawl-icon.png" width="112" alt="Lightnovel Crawler" />

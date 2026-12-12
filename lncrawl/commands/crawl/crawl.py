@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import logging
-from typing import Dict, List, Optional
+import os
+from typing import Dict, List, Optional, Tuple
 
 from rich import print
 import typer
 
+from ... import is_workspace
 from ...context import ctx
 from ...enums import OutputFormat
 from .app import app
+from .events import CrawlEvents
 
 logger = logging.getLogger(__name__)
 
@@ -33,15 +36,23 @@ def crawl(
         metavar="N",
         help="Download latest few chapters",
     ),
+    chapter_range: Optional[Tuple[int, int]] = typer.Option(
+        None,
+        "--range",
+        metavar="START END",
+        help="Download chapters START through END, inclusive (numbered from 1)",
+    ),
     resume: bool = typer.Option(
         False,
         "--resume",
         "--missing",
+        hidden=is_workspace,
         help="Download only chapters that have not been downloaded yet",
     ),
     refresh: bool = typer.Option(
         False,
         "--refresh",
+        hidden=is_workspace,
         help="Re-download selected chapters even if they are already available",
     ),
     rate_limit: Optional[float] = typer.Option(
@@ -55,17 +66,19 @@ def crawl(
         [],
         "-f",
         "--format",
-        show_choices=True,
-        help="Output formats",
+        show_choices=not is_workspace,
+        help="Output format (epub)" if is_workspace else "Output formats",
     ),
     username: Optional[str] = typer.Option(
         None,
         "--user",
+        hidden=is_workspace,
         help="Username/Email",
     ),
     password: Optional[str] = typer.Option(
         None,
         "--pass",
+        hidden=is_workspace,
         help="Password/Token",
     ),
     url: str = typer.Argument(
@@ -79,13 +92,22 @@ def crawl(
     from ...dao import Artifact
     from ...exceptions import ServerError
     from ...utils.file_tools import format_size, open_folder
-    from .prompts import (
-        prompt_format_selection,
-        prompt_login_details,
-        prompt_open_artifact_folder,
-        prompt_range_selection,
-        prompt_url,
-    )
+
+    if is_workspace:
+        non_interactive = True
+        if username or password or resume or refresh:
+            raise typer.BadParameter("Workspace jobs require a fresh download without credentials")
+        if any(fmt != OutputFormat.epub for fmt in formats):
+            raise typer.BadParameter("Workspace outputs EPUB only", param_hint="--format")
+        formats = [OutputFormat.epub]
+        if not url:
+            raise typer.BadParameter("A novel page URL is required", param_hint="URL")
+    if chapter_range is not None:
+        start, end = chapter_range
+        if start < 1 or end < start:
+            raise typer.BadParameter("Expected 1 <= START <= END", param_hint="--range")
+        if range_all or range_first or range_last or resume:
+            raise typer.BadParameter("Do not combine --range with another chapter selection")
 
     console = Console()
 
@@ -93,7 +115,8 @@ def crawl(
         print("[red]Cannot use --resume and --refresh together[/red]")
         raise typer.Exit(1)
 
-    # setup context
+    events = CrawlEvents()
+    events.progress("source")
     ctx.setup()
 
     # ensure url
@@ -101,32 +124,42 @@ def crawl(
         if non_interactive:
             print("[red]Please enter a novel page URL[/red]")
             return
+        from .prompts import prompt_url
+
         url = prompt_url()
     if not url:
         return
 
     # init crawler
     try:
+        if is_workspace and ctx.sources.get_source(ctx.sources.get_domain(url)).is_disabled:
+            events.send("error", code="unsupported_source")
+            raise typer.Exit(1)
         crawler = ctx.sources.init_crawler(url)
         if rate_limit:
             ctx.scraper.set_rate_limit(url, rate_limit)
         can_login = getattr(crawler, "can_login", False)
     except ServerError as e:
         print(f"[red]{e.format(True)}[/red]")
+        if is_workspace:
+            events.send("error", code="unsupported_source")
+            raise typer.Exit(1) from e
         return
 
     # get login details
     if can_login:
         if not (username and password):
             if not non_interactive:
+                from .prompts import prompt_login_details
+
                 username, password = prompt_login_details()
         if username and password:
             crawler.login(username, password)
 
     # fetch novel details
     with console.status("Fetching novel details..."):
-        user = ctx.users.get_admin()
-        novel = ctx.crawler.fetch_novel(user.id, url, custom=crawler)
+        user_id = None if is_workspace else ctx.users.get_admin().id
+        novel = ctx.crawler.fetch_novel(user_id, url, custom=crawler)
     print(
         Panel(
             "\n".join(
@@ -145,17 +178,24 @@ def crawl(
 
     if novel.chapter_count == 0:
         print("[red]No chapters to download[/red]")
+        if is_workspace:
+            events.send("error", code="no_chapters")
+            raise typer.Exit(1)
         return
 
     # select chapters to download
     chapters: List[str] = []
-    if not non_interactive and all(
-        [
-            range_all is None,
-            range_first is None,
-            range_last is None,
-        ]
-    ):
+    if chapter_range is not None:
+        start, end = chapter_range
+        if end > novel.chapter_count:
+            events.send("error", code="range_unavailable")
+            raise typer.BadParameter("END exceeds the chapter count", param_hint="--range")
+        chapters = ctx.chapters.list_ids(
+            novel_id=novel.id, offset=start - 1, limit=end - start + 1
+        )
+    elif not non_interactive and not (range_all or range_first or range_last):
+        from .prompts import prompt_range_selection
+
         chapters = prompt_range_selection(novel)
     else:
         chapters = ctx.chapters.list_ids(
@@ -169,13 +209,29 @@ def crawl(
             print("[green]All selected chapters are already downloaded[/green]")
         else:
             print("[red]No chapters to download[/red]")
+        if is_workspace:
+            raise typer.Exit(1)
         return
+
+    if is_workspace:
+        if len(chapters) > int(os.getenv("WORKSPACE_LN_LIMIT", "1000")):
+            events.send("error", code="chapter_limit")
+            raise typer.Exit(1)
+        if chapter_range and len(chapters) != chapter_range[1] - chapter_range[0] + 1:
+            events.send("error", code="range_unavailable")
+            raise typer.Exit(1)
+        if range_all and len(chapters) != novel.chapter_count:
+            events.send("error", code="chapter_failed")
+            raise typer.Exit(1)
+        events.progress("chapters", 0, len(chapters))
 
     # select formats to bind
     if not formats:
         if non_interactive:
             formats = list(OutputFormat)
         else:
+            from .prompts import prompt_format_selection
+
             formats = prompt_format_selection()
 
     def has_failed(future) -> bool:
@@ -185,7 +241,7 @@ def crawl(
     chapter_futures = {
         crawler.taskman.submit_task(
             ctx.crawler.fetch_chapter,
-            user.id,
+            user_id,
             chapter_id,
             custom=crawler,
             refresh=refresh,
@@ -193,9 +249,13 @@ def crawl(
         for chapter_id in sorted(set(chapters))
     }
     chapter_image_ids = []
+    completed = 0
     for chapter in crawler.taskman.resolve(chapter_futures, desc="Chapters", unit=" c"):
         if not chapter:
             continue
+        if is_workspace and chapter.is_done:
+            completed += 1
+            events.progress("chapters", completed, len(chapters))
         chapter_image_ids += ctx.images.list_ids(chapter_id=chapter.id)
 
     failed_chapters = [
@@ -208,11 +268,18 @@ def crawl(
         if len(failed_chapters) > 10:
             print(f"[red]... and {len(failed_chapters) - 10} more[/red]")
 
+    if is_workspace and completed != len(chapters):
+        print(f"[red]Only {completed} of {len(chapters)} chapters downloaded[/red]")
+        events.send("error", code="chapter_failed")
+        raise typer.Exit(1)
+
     # download chapter images
+    if chapter_image_ids:
+        events.progress("images")
     image_futures = {
         crawler.taskman.submit_task(
             ctx.crawler.fetch_image,
-            user.id,
+            user_id,
             image_id,
             custom=crawler,
             refresh=refresh,
@@ -229,6 +296,7 @@ def crawl(
         print(f"[red]{len(failed_images)} image(s) failed to download[/red]")
 
     # create artifacts
+    events.progress("epub")
     format_set = set(formats)
     if OutputFormat.epub in format_set or (format_set & ctx.binder.depends_on_epub):
         format_set -= set([OutputFormat.epub])
@@ -243,7 +311,7 @@ def crawl(
                 novel.id,
                 novel.title,
                 format=fmt,
-                user_id=user.id,
+                user_id=user_id,
                 epub=artifacts.get(OutputFormat.epub),
             )
         if artifact.is_available:
@@ -251,9 +319,16 @@ def crawl(
             file = ctx.files.resolve(artifact.output_file)
             size = format_size(artifact.file_size or 0)
             print(f"[b]{fmt}[/b] ({size}): [cyan]{file}[/cyan]")
+            events.send("output", path=str(file))
         else:
             print(f"[red]Failed to generate [b]{fmt.value}[/b][/red]")
 
-    if not non_interactive and prompt_open_artifact_folder():
-        cover_file = ctx.files.resolve(novel.cover_file)
-        open_folder(cover_file.parent / "artifacts")
+    if is_workspace and not artifacts:
+        events.send("error", code="invalid_epub")
+        raise typer.Exit(1)
+    if not non_interactive:
+        from .prompts import prompt_open_artifact_folder
+
+        if prompt_open_artifact_folder():
+            cover_file = ctx.files.resolve(novel.cover_file)
+            open_folder(cover_file.parent / "artifacts")
