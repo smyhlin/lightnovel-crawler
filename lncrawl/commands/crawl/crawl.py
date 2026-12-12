@@ -237,13 +237,19 @@ def crawl(
     def has_failed(future) -> bool:
         return future.done() and not future.cancelled() and future.exception() is not None
 
-    # download chapters
+    # A custom crawler pins all tasks to the same scraper session. For a
+    # Workspace pool let prepare_crawler own each chapter session instead:
+    # ScraperService assigns the next exit and keeps its pacing state.
+    exits = ctx.scraper.exit_count() if is_workspace and not username else 1
+    if exits > 1:
+        crawler.taskman.init_executor(min(len(chapters), exits, ctx.config.crawler.runner_concurrency))
+
     chapter_futures = {
         crawler.taskman.submit_task(
             ctx.crawler.fetch_chapter,
             user_id,
             chapter_id,
-            custom=crawler,
+            custom=None if exits > 1 else crawler,
             refresh=refresh,
         ): chapter_id
         for chapter_id in sorted(set(chapters))
