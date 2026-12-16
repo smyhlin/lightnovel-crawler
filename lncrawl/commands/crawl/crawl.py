@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from typing import Dict, List, Optional, Tuple
 
 from rich import print
@@ -14,6 +15,45 @@ from .app import app
 from .events import CrawlEvents
 
 logger = logging.getLogger(__name__)
+
+
+def parse_chapter_ranges(value: str) -> List[Tuple[int, int]]:
+    """Parse one-based chapter numbers into sorted, disjoint inclusive ranges."""
+    if len(value) > 2048:
+        raise ValueError("Chapter selection exceeds 2048 characters")
+    ranges = []
+    for part in value.split(","):
+        match = re.fullmatch(r"[ \t\n\r\f\v]*([0-9]+)[ \t\n\r\f\v]*(?:-[ \t\n\r\f\v]*([0-9]+)[ \t\n\r\f\v]*)?", part)
+        if not match:
+            raise ValueError("Expected comma-separated chapter numbers or ranges")
+        # Strip zeroes before conversion to avoid Python's integer string length limit.
+        start = int(match.group(1).lstrip("0") or "0")
+        end = int((match.group(2) or match.group(1)).lstrip("0") or "0")
+        if start < 1 or end > 100000 or end < start:
+            raise ValueError("Expected 1 <= start <= end <= 100000")
+        ranges.append((start, end))
+
+    merged: List[Tuple[int, int]] = []
+    for start, end in sorted(ranges):
+        if merged and start <= merged[-1][1] + 1:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    if sum(end - start + 1 for start, end in merged) > 20000:
+        raise ValueError("Chapter selection exceeds 20000 unique chapters")
+    return merged
+
+
+def select_chapter_ids(novel, ranges: List[Tuple[int, int]]) -> List[str]:
+    if ranges[-1][1] > novel.chapter_count:
+        raise ValueError("Selection exceeds the chapter count")
+    chapters: List[str] = []
+    for start, end in ranges:
+        ids = ctx.chapters.list_ids(novel_id=novel.id, offset=start - 1, limit=end - start + 1)
+        if len(ids) != end - start + 1:
+            raise ValueError("Selection exceeds the available chapter list")
+        chapters.extend(ids)
+    return chapters
 
 
 @app.command(help="Crawl from novel page URL.")
@@ -41,6 +81,11 @@ def crawl(
         "--range",
         metavar="START END",
         help="Download chapters START through END, inclusive (numbered from 1)",
+    ),
+    chapter_selection: Optional[str] = typer.Option(
+        None,
+        "--chapters",
+        help="Download chapter numbers and inclusive ranges, e.g. 1,3-5,7",
     ),
     resume: bool = typer.Option(
         False,
@@ -102,6 +147,14 @@ def crawl(
         formats = [OutputFormat.epub]
         if not url:
             raise typer.BadParameter("A novel page URL is required", param_hint="URL")
+    selected_ranges = None
+    if chapter_selection is not None:
+        if chapter_range is not None or range_all or range_first or range_last or resume:
+            raise typer.BadParameter("Do not combine --chapters with another chapter selection")
+        try:
+            selected_ranges = parse_chapter_ranges(chapter_selection)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc), param_hint="--chapters") from exc
     if chapter_range is not None:
         start, end = chapter_range
         if start < 1 or end < start:
@@ -185,7 +238,13 @@ def crawl(
 
     # select chapters to download
     chapters: List[str] = []
-    if chapter_range is not None:
+    if selected_ranges is not None:
+        try:
+            chapters = select_chapter_ids(novel, selected_ranges)
+        except ValueError as exc:
+            events.send("error", code="range_unavailable")
+            raise typer.BadParameter(str(exc), param_hint="--chapters") from exc
+    elif chapter_range is not None:
         start, end = chapter_range
         if end > novel.chapter_count:
             events.send("error", code="range_unavailable")
@@ -214,7 +273,7 @@ def crawl(
         return
 
     if is_workspace:
-        if len(chapters) > int(os.getenv("WORKSPACE_LN_LIMIT", "1000")):
+        if len(chapters) > min(20000, int(os.getenv("WORKSPACE_LN_LIMIT", "20000"))):
             events.send("error", code="chapter_limit")
             raise typer.Exit(1)
         if chapter_range and len(chapters) != chapter_range[1] - chapter_range[0] + 1:
