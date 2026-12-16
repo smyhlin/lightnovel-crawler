@@ -202,6 +202,10 @@ class Sources:
         cid = getattr(crawler, "__id__")  # crawler id
         if cid in self._index.crawlers:
             info = self._index.crawlers[cid]
+            # A pinned Workspace image loads local adapters only. Its generated
+            # release index can predate the code installed in that image.
+            if is_workspace:
+                info.can_search = crawler.can_search
         else:
             logger.info(f"Found non-indexed crawler: {name}")
             info = create_crawler_info(crawler)

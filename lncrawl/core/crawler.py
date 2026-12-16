@@ -36,6 +36,7 @@ class Crawler(ABC):
 
     chapters_per_volume = 100
     auto_generate_cover = True
+    strip_reader_ads = False
 
     is_disabled = False
     disable_reason = ""
@@ -124,7 +125,7 @@ class Crawler(ABC):
         from .cleaner import TextCleaner
         from .taskman import TaskManager
 
-        self.cleaner = TextCleaner()
+        self.cleaner = TextCleaner(strip_reader_ads=self.strip_reader_ads)
         self.taskman = TaskManager(workers=self.max_workers())
 
         self.scraper = scraper or ctx.scraper.open(

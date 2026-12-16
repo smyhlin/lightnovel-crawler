@@ -1,96 +1,117 @@
 # -*- coding: utf-8 -*-
-import logging
-from typing import Any, Dict, Iterable
-from urllib.parse import urlparse
+from typing import Any, Iterable, List
+from urllib.parse import urljoin, urlsplit
 
-from lncrawl.core import Novel, PageSoup, SearchResult, SoupTemplate
-
-logger = logging.getLogger(__name__)
+from lncrawl.core import Chapter, Novel, PageSoup, SearchResult, SoupTemplate
 
 API_URL = "https://api.novelbuddy.me"
+READER_URL = "https://novelbuddy.me/"
+ALIAS_FIELDS = (
+    "alternative_names",
+    "alternative_name",
+    "other_names",
+    "aliases",
+    "alt_names",
+    "alt_name",
+)
+
+
+def _reader_url(path: str, origin: str = READER_URL) -> str:
+    url = urljoin(origin or READER_URL, path.strip()) if path else ""
+    return "https://" + url[7:] if url.startswith("http://") else url
+
+
+def _labels(values: Any) -> List[str]:
+    labels = []
+    for value in values if isinstance(values, list) else (values,):
+        name = value.get("name") if isinstance(value, dict) else value
+        if isinstance(name, str) and name.strip():
+            labels.append(name.strip())
+    return labels
 
 
 class NovelbuddyCrawler(SoupTemplate):
     base_url = [
-        "https://novelbuddy.me/",
+        READER_URL,
         "https://novelbuddy.io/",
         "https://novelbuddy.com/",
     ]
 
     has_mtl = True
     can_search = True
+    strip_reader_ads = True
 
     chapter_body_selector = "article .novel-tts-content"
 
-    def initialize(self) -> None:
-        self.title_data: Dict[str, Any] = {}
-
     def search(self, query: str) -> Iterable[SearchResult]:
         data = self.scraper.get_json(f"{API_URL}/titles/search", params={"q": query})
+        origin = self.scraper.origin
         for item in (data.get("data") or {}).get("items") or []:
-            # Keep book fields from this response, not the synopsis, chapter
-            # bodies or the full API object. Latest numbers aren't totals.
+            title, url = item.get("name"), item.get("url")
+            if not title or not url:
+                continue
             metadata = {
                 key: item[key]
                 for key in (
-                    "cover", "cover_url", "authors", "author", "alternative_names",
-                    "alternative_name", "other_names", "aliases", "chapters_count", "status",
-                    "alt_names", "alt_name",
+                    "authors",
+                    "author",
+                    "chapters_count",
+                    "status",
+                    "summary",
+                    *ALIAS_FIELDS,
                 )
-                if item.get(key)
+                if item.get(key) is not None
             }
+            for key in ("cover", "cover_url"):
+                if item.get(key):
+                    metadata[key] = _reader_url(item[key], origin)
+            if item.get("genres"):
+                metadata["genres"] = _labels(item["genres"])
             stats = item.get("stats")
-            if isinstance(stats, dict) and stats.get("chapters_count"):
+            if isinstance(stats, dict) and stats.get("chapters_count") is not None:
                 metadata["chapters_count"] = stats["chapters_count"]
+            # Latest chapter numbers are labels, not counts.
             latest = item.get("latest_chapters")
             if isinstance(latest, list) and latest and isinstance(latest[0], dict):
                 metadata["latest_chapters"] = [{"number": latest[0].get("number")}]
             yield SearchResult(
-                title=item.get("name") or "",
-                url=self.absolute_url(item.get("url") or ""),
+                title=title,
+                url=_reader_url(url, origin),
                 info=item.get("status") or "",
                 metadata=metadata,
             )
 
-    def get_novel_soup(self, novel: Novel) -> PageSoup:
-        # Only the newest fifty chapters are ever rendered, and a novel with no genre or
-        # author links falls through to the site-wide meta tags, which name NovelBuddy
-        # itself and a list of SEO keywords. The API answers both properly, so the page is
-        # fetched for the chapter text alone.
-        slug = urlparse(self.absolute_url(novel.url)).path.strip("/").split("/")[0]
+    def _title_id(self, url: str) -> str:
+        parts = urlsplit(url).path.strip("/").split("/")
+        if len(parts) > 1 and parts[0] == "titles":
+            return parts[1].split("-", 1)[0]
+        slug = parts[0]
         lookup = self.scraper.get_json(f"{API_URL}/titles/by-slug/{slug}")
-        title_id = lookup["data"]["new_url"].rsplit("/", 1)[-1].split("-", 1)[0]
-        detail = self.scraper.get_json(f"{API_URL}/titles/{title_id}")
-        self.title_data = (detail.get("data") or {}).get("title") or {}
-        self.title_data["id"] = title_id
-        return self.scraper.get_soup(self.build_novel_url(novel))
+        return lookup["data"]["title_sqid"]
 
-    def parse_title(self, soup: PageSoup, novel: Novel) -> None:
-        novel.title = self.title_data.get("name") or ""
-
-    def parse_cover(self, soup: PageSoup, novel: Novel) -> None:
-        cover = self.title_data.get("cover")
-        if cover:
-            novel.cover_url = self.absolute_url(cover)
-
-    def parse_authors(self, soup: PageSoup, novel: Novel) -> None:
-        names = [a.get("name") for a in self.title_data.get("authors") or []]
-        novel.author = ", ".join(name for name in names if name)
-
-    def parse_tags(self, soup: PageSoup, novel: Novel) -> None:
-        novel.tags = [
-            genre["name"] for genre in self.title_data.get("genres") or [] if genre.get("name")
-        ]
-
-    def parse_summary(self, soup: PageSoup, novel: Novel) -> None:
-        novel.synopsis = self.cleaner.extract_contents(
-            PageSoup.create(self.title_data.get("summary") or "")
+    def read_novel(self, novel: Novel) -> None:
+        title_url = f"{API_URL}/titles/{self._title_id(novel.url)}"
+        title = self.scraper.get_json(title_url)["data"]["title"]
+        novel.language = novel.language or self.language
+        novel.title = title["name"]
+        novel.cover_url = _reader_url(title.get("cover") or "")
+        novel.author = ", ".join(_labels(title.get("authors")))
+        novel.tags = _labels(title.get("genres"))
+        novel.status = title.get("status") or ""
+        novel.alternative_names = list(
+            dict.fromkeys(name for key in ALIAS_FIELDS for name in _labels(title.get(key)))
         )
+        novel.synopsis = self.cleaner.extract_contents(PageSoup.create(title.get("summary") or ""))
 
-    def parse_toc(self, soup: PageSoup, novel: Novel) -> None:
-        chapters = self.scraper.get_json(f"{API_URL}/titles/{self.title_data['id']}/chapters")
-        for item in reversed((chapters.get("data") or {}).get("chapters") or []):
-            novel.add_chapter(
-                title=item.get("name") or "",
-                url=self.absolute_url(item.get("url") or ""),
-            )
+        # Detail only includes the newest fifty; the TOC endpoint returns all, newest first.
+        chapters = self.scraper.get_json(f"{title_url}/chapters")["data"]["chapters"]
+        novel.volumes = []
+        novel.chapters = []
+        for item in reversed(chapters):
+            if url := item.get("url"):
+                number = item.get("number")
+                label = item.get("name") or (f"Chapter {number}" if number is not None else "")
+                novel.add_chapter(title=label, url=_reader_url(url))
+
+    def build_chapter_url(self, chapter: Chapter) -> str:
+        return _reader_url(chapter.url)

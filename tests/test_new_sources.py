@@ -28,23 +28,95 @@ def test_lightnovel_io_metadata_and_toc_synthesis():
     assert novel.chapters[1].url == "https://lightnovel.to/novel/my-novel/chapter-2"
 
 
+def test_novelping_search_keeps_latest_separate_from_count():
+    crawler = NovelPingCrawler()
+    soup = PageSoup.create(
+        '<div id="search-results"><div class="row">'
+        '<img class="cover" src="http://images.novelping.com/thumbnail.jpg">'
+        '<h3 class="novel-title"><a href="/book/my-novel" title="Ping Novel">Ping Novel</a></h3>'
+        '<span class="author"><span class="glyphicon"></span>Ping Author</span>'
+        '<div class="text-info"><span class="chapter-title">Chapter 12.5: Epilogue</span></div>'
+        "</div></div>"
+        '<aside><h3 class="novel-title"><a href="/book/popular">Unrelated Novel</a></h3></aside>'
+    )
+    with patch.object(crawler.scraper, "get_soup", return_value=soup) as fetch:
+        [hit] = crawler.search("Ping Novel")
+    fetch.assert_called_once_with("https://novelping.com/search?keyword=Ping+Novel")
+    assert hit.title == "Ping Novel"
+    assert hit.url == "https://novelping.com/book/my-novel"
+    assert hit.metadata == {
+        "cover_url": "https://images.novelping.com/thumbnail.jpg",
+        "author": "Ping Author",
+        "latest_chapters": [{"number": "12.5"}],
+    }
+
+
 def test_novelping_api_integration():
     crawler = NovelPingCrawler()
-    novel = Novel(url="https://novelping.com/book/my-novel")
-    crawler._novel_info = {
-        "novel_name": "Ping Novel",
-        "novel_author": "Ping Author",
-        "novel_genres": ["Action"],
-        "novel_desc": "Ping Desc",
+    novel = Novel(url="http://novelping.com/book/old-slug")
+    page = PageSoup.create(
+        '<meta property="og:image" content="//images.novelping.com/full.jpg">'
+        '<meta itemprop="alternateName" content="Another Title">'
+    )
+    responses = {
+        "https://novelping.com/api-web/novels/old-slug": {
+            "item": {
+                "novelInfo": {
+                    "novel_id": "my-novel",
+                    "novel_ids": ["old-slug"],
+                    "novel_name": "Ping Novel",
+                    "novel_author": "Ping Author",
+                    "novel_status": 1,
+                    "novel_genres": ["Action"],
+                    "novel_desc": "Ping Desc",
+                    "totalChapter": 2,
+                    "recentChapter": {"chapter_name": "Chapter 12.5: Epilogue"},
+                }
+            }
+        },
+        "https://novelping.com/api-web/novels/my-novel/chapters?sort=asc": {
+            "items": [
+                {"chapter_id": "chapter-2-opening", "chapter_name": "Chapter 2: Opening"},
+                {"chapter_id": "chapter-12-5-epilogue", "chapter_name": "Chapter 12.5: Epilogue"},
+            ]
+        },
+        "https://novelping.com/api-web/novels/my-novel/chapters/chapter-12-5-epilogue": {
+            "item": {
+                "chapterInfo": {
+                    "chapter_name": "Chapter 12.5: Epilogue",
+                    "chapter_content": (
+                        '<p>Before <em>the end</em>.</p><div class="inline-ad-slot">Promotion</div>'
+                        "<p>The final line.</p><p>Author's note: thank you for reading.</p>"
+                    ),
+                }
+            },
+        },
     }
-    crawler.parse_title(None, novel)
-    crawler.parse_authors(None, novel)
-    crawler.parse_tags(None, novel)
-    crawler.parse_summary(None, novel)
+    with (
+        patch.object(crawler.scraper, "get_soup", return_value=page) as fetch,
+        patch.object(crawler.scraper, "get_json", side_effect=lambda url, **_: responses[url]),
+    ):
+        crawler.read_novel(novel)
+        crawler.download_chapter(novel.chapters[-1])
+    fetch.assert_called_once_with("https://novelping.com/book/my-novel")
+    assert novel.url == "https://novelping.com/book/my-novel"
     assert novel.title == "Ping Novel"
+    assert novel.cover_url == "https://images.novelping.com/full.jpg"
     assert novel.author == "Ping Author"
     assert novel.tags == ["Action"]
     assert novel.synopsis == "Ping Desc"
+    assert novel.status == "Completed"
+    assert novel.aliases == ["Another Title"]
+    assert novel.chapter_count == 2
+    assert novel.latest_chapter == "12.5"
+    assert [(chapter.id, chapter.title, chapter.url) for chapter in novel.chapters] == [
+        (1, "Chapter 2: Opening", "https://novelping.com/book/my-novel/chapter-2-opening"),
+        (2, "Chapter 12.5: Epilogue", "https://novelping.com/book/my-novel/chapter-12-5-epilogue"),
+    ]
+    assert novel.chapters[1].body == (
+        "<p>Before <em>the end</em>.</p><p>The final line.</p>"
+        "<p>Author's note: thank you for reading.</p>"
+    )
 
 
 def test_lorenovels_drops_locked_member_posts():

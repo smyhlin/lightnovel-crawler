@@ -1,4 +1,3 @@
-import itertools
 import re
 import sys
 from typing import Any, Dict, List, Set, TypeVar, Union
@@ -9,21 +8,57 @@ from scraper import PageSoup
 
 T = TypeVar("T")
 
+# Search initializes several adapters in one process. Scan Unicode once, not
+# once per result provider. Cc already includes the ASCII and C1 controls.
+_NONPRINTABLE = {
+    code: None
+    for code in range(sys.maxunicode + 1)
+    if unicodedata.category(chr(code)) in {"Cf", "Cc"}
+}
+
+
+# A site name in prose, a translator credit, or a generic link is not an ad.
+# Match whole promotional lines; only explicit parenthesized site watermarks
+# can be stripped from the middle of a paragraph.
+_READER_SITE = (
+    r"(?:freewebnovel|novelfull|readnovelfull|novelfire|novelbuddy|novelping|"
+    r"novelbin|novelnext|novelusb|boxnovel|lightnovelworld|lightnovelpub|lightnovelheaven|ranobes|"
+    r"pandanovel|novelupdates|wuxiaworld|webnovelpub|bednovel)"
+)
+_READER_HOST = _READER_SITE + r"(?:com|net|org|me|io|co|cc|info|site|top)"
+_PROMO_LINE = re.compile(
+    r"(?:advertisement|advertisements|adbreak|"
+    rf"(?:https?)?(?:www)?{_READER_HOST}|"
+    r"(?:(?:please)?(?:visit|search|read(?:the)?(?:latest|more|new)?chapters?(?:at|on))|"
+    r"newnovelchaptersarepublishedon|thischapterisupdatedby|updates?by|"
+    r"thesourceofthiscontentis|updatedfirston|followcurrentnovelson)"
+    rf"(?:https?)?(?:www)?(?:{_READER_HOST}|{_READER_SITE})"
+    r"(?:ongoogle|formorechapters|toreadmorechapters|forthelatestchapters)?)"
+)
+_INLINE_SITE = re.compile(
+    rf"\((?:https?://)?(?:www\.)?{_READER_SITE}\.(?:com|net|org|me|io|cc|top)/?\)", re.I
+)
+
+
+def _clean_reader_line(tag: Tag) -> None:
+    if tag.find("img"):
+        return
+    text = tag.get_text(strip=True)
+    if 0 < len(text) <= 180:
+        key = unicodedata.normalize("NFKC", text).casefold()
+        key = "".join(ch for ch in key if ch.isalnum())
+        if _PROMO_LINE.fullmatch(key):
+            tag.extract()
+            return
+    if "(" in text and "." in text:
+        for string in tag.find_all(string=_INLINE_SITE):
+            string.replace_with(_INLINE_SITE.sub("", string))
+
 
 class TextCleaner:
-    def __init__(self) -> None:
+    def __init__(self, *, strip_reader_ads: bool = False) -> None:
+        self.strip_reader_ads = strip_reader_ads
         self.line_separator = "<br>"
-        self.invisible_chars = [
-            code
-            for code in range(sys.maxunicode)
-            if unicodedata.category(chr(code)) in {"Cf", "Cc"}
-        ]
-        self.unprintable_chars = itertools.chain(
-            range(0x00, 0x20),
-            range(0x7F, 0xA0),
-            self.invisible_chars,
-        )
-        self.nonprintable_mapping = {character: None for character in self.unprintable_chars}
         self.bad_text_replacement = "\u2423"
 
         self.bad_text_regex: Set[Union[str, re.Pattern[str]]] = set(
@@ -87,6 +122,18 @@ class TextCleaner:
             "a[href*='patreon.com']",
             "a[href*='paypal.me']",
         }
+        if strip_reader_ads:
+            self.bad_css.update(
+                {
+                    "[data-ad-slot]",
+                    "[data-ad-client]",
+                    ".ad-container",
+                    ".advertisement",
+                    ".ad-wrapper",
+                    ".ad-banner",
+                    ".chapter-ads",
+                }
+            )
         self.p_block_tags: Set[str] = {
             # tags that can be used as paragraph break
             "article",
@@ -192,6 +239,8 @@ class TextCleaner:
             elif tag.name == "img":
                 self.clean_image(tag)
             else:
+                if self.strip_reader_ads and tag.name == "p":
+                    _clean_reader_line(tag)
                 self.clean_attributes(tag)
 
         self.clean_attributes(div)
@@ -199,7 +248,7 @@ class TextCleaner:
 
     def clean_text(self, text) -> str:
         text = str(text).strip()
-        text = text.translate(self.nonprintable_mapping)
+        text = text.translate(_NONPRINTABLE)
         if not hasattr(self, "_subs_"):
             self._subs_ = re.compile(
                 "|".join([f"({x})" for x in self.substitutions.keys()]),
@@ -307,7 +356,22 @@ class TextCleaner:
             if body and body[-1] == self.line_separator and not is_block:
                 body.pop()
 
-        return [x.strip() for x in body if x.strip()]
+        parts = []
+        for part in body:
+            part = part.strip()
+            if not part:
+                continue
+            if (
+                self.strip_reader_ads
+                and parts
+                and parts[-1].endswith(">")
+                and parts[-1] != self.line_separator
+                and part[0] in ".,!?;:"
+            ):
+                parts[-1] += part
+            else:
+                parts.append(part)
+        return parts
 
     def remove_bad_texts(self, text: str) -> str:
         text = str(text or "").strip()

@@ -1,26 +1,21 @@
-# -*- coding: utf-8 -*-
-"""Crawler for novelping.com (PR #3212 / #3206).
+"""NovelPing's public search pages and JSON book and chapter API."""
 
-NovelPing shares backend API format with NovelArrow, reading novel metadata and
-chapters via direct JSON API requests at /api-web/.
-"""
+import re
+from typing import Iterable
+from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit
 
-import logging
-import time
-from typing import Any, Dict, Iterable, List, Optional
-from urllib.parse import quote, urlparse
-
-from lncrawl.core import Chapter, Novel, PageSoup, Volume
+from lncrawl.core import Chapter, Crawler, Novel, PageSoup, SearchResult
 from lncrawl.exceptions import LNException
-from lncrawl.templates.novelfull import NovelFullTemplate
 
-logger = logging.getLogger(__name__)
+_ORIGIN = "https://novelping.com/"
+_CHAPTER_NUMBER = re.compile(r"Chapter\s+([0-9]+(?:\.[0-9]+)?)(?=\s|:|$)", re.I)
+_STATUS = {0: "Ongoing", 1: "Completed"}
 
 
-class NovelPingCrawler(NovelFullTemplate):
-    base_url = [
-        "https://novelping.com/",
-    ]
+class NovelPingCrawler(Crawler):
+    base_url = [_ORIGIN]
+    can_search = True
+    strip_reader_ads = True
 
     _api_headers = {
         "accept": "application/json",
@@ -32,120 +27,124 @@ class NovelPingCrawler(NovelFullTemplate):
 
     request_rate_limit = 4
 
-    def normalize_url(self, url: str) -> str:
+    @staticmethod
+    def _slugs(url: str) -> list[str]:
+        route, _, path = urlsplit(url).path.lstrip("/").partition("/")
+        parts = path.rstrip("/").split("/")
+        if route not in {"book", "novel", "chapter"} or not parts[0]:
+            raise LNException("NovelPing novel slug is missing")
+        return [unquote(part) for part in parts]
+
+    @staticmethod
+    def _book_url(slug: str) -> str:
+        return f"{_ORIGIN}book/{quote(slug, safe='')}"
+
+    @staticmethod
+    def _cover_url(url: str) -> str:
         if not url:
-            return url
-        return url.replace("www.novelarrow.com", "novelping.com").replace(
-            "novelarrow.com", "novelping.com"
+            return ""
+        target = urlsplit(urljoin(_ORIGIN, url.strip()))
+        return (
+            target._replace(scheme="https").geturl() if target.scheme in {"http", "https"} else ""
         )
 
-    def initialize(self) -> None:
-        if hasattr(self, "url") and self.url:
-            self.url = self.normalize_url(self.url)
-        self.cleaner.bad_tags.update(["script", "style", "nav", "button", "iframe"])
-        self.cleaner.bad_css.update(
-            [
-                "aside",
-                "header",
-                "footer",
-                "[class*='ads']",
-                "[id*='ads']",
-                "[class*='comment']",
-                "[class*='navigation']",
-            ]
-        )
+    @staticmethod
+    def _chapter_number(title: str) -> str:
+        match = _CHAPTER_NUMBER.match(title)
+        return match[1] if match else ""
 
-    def _get_slug(self, url: str) -> str:
-        url = self.normalize_url(url)
-        parts = [part for part in urlparse(url).path.split("/") if part]
-        for marker in ("novel", "book", "chapter"):
-            if marker in parts:
-                return parts[parts.index(marker) + 1]
-        raise LNException("NovelPing novel slug is missing")
+    def _get_json(self, path: str):
+        return self.scraper.get_json(f"{_ORIGIN}api-web/{path}", headers=self._api_headers)
 
-    def _get_chapter_id(self, url: str) -> str:
-        url = self.normalize_url(url)
-        parts = [part for part in urlparse(url).path.split("/") if part]
-        if "chapter" in parts:
-            return parts[parts.index("chapter") + 2]
-        return parts[-1]
+    def search(self, query: str) -> Iterable[SearchResult]:
+        soup = self.scraper.get_soup(f"{_ORIGIN}search?{urlencode({'keyword': query})}")
+        for row in soup.select("#search-results > .row"):
+            link = row.select_one("h3.novel-title > a[href]")
+            if not link:
+                continue
+            title = (link.get("title") or link.get_text(" ", strip=True)).strip()
+            if not title:
+                continue
+            author = row.select_one(".author")
+            cover = row.select_one("img.cover")
+            latest = row.select_one(".text-info .chapter-title")
+            latest_title = latest.get_text(" ", strip=True) if latest else ""
+            metadata = {}
+            if author and (name := author.get_text(" ", strip=True)):
+                metadata["author"] = name
+            if cover and (url := self._cover_url(cover.get("data-src") or cover.get("src", ""))):
+                metadata["cover_url"] = url
+            if row.select_one(".label-full"):
+                metadata["status"] = "Completed"
+            # Search cards advertise the latest installment, not the number of chapters.
+            if number := self._chapter_number(latest_title):
+                metadata["latest_chapters"] = [{"number": number}]
+            yield SearchResult(
+                title=title,
+                url=self._book_url(self._slugs(link["href"])[0]),
+                info=latest_title,
+                metadata=metadata,
+            )
 
-    def _api_url(self, path: str) -> str:
-        origin = self.normalize_url(self.scraper.origin)
-        return f"{origin.rstrip('/')}/api-web/{path.lstrip('/')}"
+    def read_novel(self, novel: Novel) -> None:
+        slug = self._slugs(novel.url)[0]
+        info = self._get_json(f"novels/{quote(slug, safe='')}")["item"]["novelInfo"]
+        # novel_id is canonical even when this API was queried with an old slug.
+        slug = info["novel_id"]
+        novel.url = self._book_url(slug)
+        soup = self.scraper.get_soup(novel.url)
 
-    def _get_json(self, path: str) -> Any:
-        url = self._api_url(path)
-        error: Optional[Exception] = None
-        for attempt in range(1, 6):
-            try:
-                response = self.scraper.get(url, headers=self._api_headers, timeout=30)
-                if response.ok and response.text.strip():
-                    return response.json()
-                raise LNException(f"Empty response ({response.status_code}) from {url}")
-            except Exception as e:
-                error = e
-                logger.debug("NovelPing API request failed (%s/5): %s", attempt, url, exc_info=True)
-                time.sleep(0.75 * attempt)
-        raise LNException(f"NovelPing API request failed: {url}") from error
+        novel.title = info["novel_name"].strip()
+        novel.author = (info.get("novel_author") or "").strip()
+        novel.tags = info.get("novel_genres") or []
+        novel.synopsis = info.get("novel_desc") or ""
+        novel.language = novel.language or self.language
+        if cover := soup.select_one('meta[property="og:image"], meta[itemprop="image"]'):
+            novel.cover_url = self._cover_url(cover.get("content", ""))
+        if status := _STATUS.get(info.get("novel_status")):
+            novel.status = status
+        # The API's novel_ids are historical URL slugs, not alternative titles.
+        aliases = [
+            name
+            for tag in soup.select('[itemprop="alternateName"]')
+            if (name := (tag.get("content") or tag.get_text(" ", strip=True)).strip())
+        ]
+        if aliases:
+            novel.aliases = list(dict.fromkeys(aliases))
+        recent = info.get("recentChapter") or {}
+        if latest := self._chapter_number((recent.get("chapter_name") or "").strip()):
+            novel.latest_chapter = latest
 
-    def get_novel_soup(self, novel: Novel) -> PageSoup:
-        data = self._get_json(f"novels/{quote(self._get_slug(novel.url))}")
-        self._novel_info = data["item"]["novelInfo"]
-        return super().get_novel_soup(novel)
-
-    def parse_title(self, soup: PageSoup, novel: Novel) -> None:
-        novel.title = self._novel_info["novel_name"]
-
-    def parse_cover(self, soup: PageSoup, novel: Novel) -> None:
-        novel.cover_url = self._meta_content(soup, "og:image")
-        if not novel.cover_url:
-            super().parse_cover(soup, novel)
-
-    def parse_authors(self, soup: PageSoup, novel: Novel) -> None:
-        novel.author = self._novel_info.get("novel_author", "")
-
-    def parse_tags(self, soup: PageSoup, novel: Novel) -> None:
-        novel.tags = self._novel_info.get("novel_genres", [])
-
-    def parse_summary(self, soup: PageSoup, novel: Novel) -> None:
-        novel.synopsis = self._novel_info.get("novel_desc", "")
-
-    def select_chapter_tags(
-        self, tag: PageSoup, novel: Novel, volume: Optional[Volume] = None
-    ) -> Iterable[Dict[str, Any]]:
-        slug = self._get_slug(novel.url)
-        self._novel_slug = slug
-        data = self._get_json(f"novels/{quote(slug)}/chapters?sort=asc")
-        chapters: List[Dict[str, Any]] = data if isinstance(data, list) else data.get("items", [])
-        return chapters
-
-    def parse_chapter_item(self, soup: Dict[str, Any], chapter_id: int) -> Chapter:
-        novel_slug = getattr(self, "_novel_slug", "")
-        chapter_slug = soup.get("chapter_id", "").strip()
-        return Chapter(
-            id=chapter_id,
-            title=soup.get("chapter_name", "").strip(),
-            url=f"https://novelping.com/chapter/{quote(novel_slug)}/{quote(chapter_slug)}",
-        )
+        novel.volumes = []
+        novel.chapters = []
+        # Omitting page and limit returns the full list, in site order.
+        data = self._get_json(f"novels/{quote(slug, safe='')}/chapters?sort=asc")
+        seen = set()
+        for item in data["items"]:
+            chapter_slug = item["chapter_id"]
+            if chapter_slug not in seen:
+                seen.add(chapter_slug)
+                novel.add_chapter(
+                    title=item["chapter_name"].strip(),
+                    url=f"{novel.url}/{quote(chapter_slug, safe='')}",
+                )
+        novel.chapter_count = len(novel.chapters)
 
     def download_chapter(self, chapter: Chapter) -> None:
-        chapter.url = self.normalize_url(chapter.url)
-        novel_slug = self._get_slug(chapter.url)
-        chapter_slug = self._get_chapter_id(chapter.url)
-        data = self._get_json(f"novels/{quote(novel_slug)}/chapters/{quote(chapter_slug)}")
-        item = data.get("item", data)
-        info = item.get("chapterInfo", item)
-        if info.get("chapter_name"):
-            chapter.title = info["chapter_name"]
-        html = info.get("chapter_content", "")
+        parts = self._slugs(chapter.url)
+        if len(parts) != 2 or not parts[1]:
+            raise LNException("NovelPing chapter slug is missing")
+        slug, chapter_slug = (quote(part, safe="") for part in parts)
+        item = self._get_json(f"novels/{slug}/chapters/{chapter_slug}")["item"]
+        if item.get("show_button_unlock"):
+            raise LNException("NovelPing chapter is locked")
+        info = item["chapterInfo"]
+        html = info.get("chapter_content")
         if not html:
             raise LNException("NovelPing chapter content is missing")
+        if title := info.get("chapter_name"):
+            chapter.title = title.strip()
         soup = PageSoup.create(html)
         self.cleaner.clean_contents(soup)
         body = soup.select_one("body") or soup
         chapter.body = body.inner_html
-
-    def _meta_content(self, soup: PageSoup, name: str) -> str:
-        tag = soup.select_one(f'meta[name="{name}"], meta[property="{name}"]')
-        return tag.get("content", "").strip() if tag else ""

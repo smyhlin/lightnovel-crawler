@@ -146,6 +146,11 @@ def make_epub(working_dir: Path, artifact: Artifact, signal=Event(), **kwargs) -
     # add novel metadata
     book.set_identifier(novel.id)
     book.set_title(novel.title)
+    aliases = novel.extra.get("alternative_names") or novel.extra.get("aliases")
+    if isinstance(aliases, list):
+        for alias in aliases[:12]:
+            if isinstance(alias, str) and alias.strip() and alias.strip() != novel.title:
+                book.add_metadata(None, "meta", alias.strip(), {"property": "dcterms:alternative"})
     if novel.authors:
         book.add_author(novel.authors)
     if novel.language:

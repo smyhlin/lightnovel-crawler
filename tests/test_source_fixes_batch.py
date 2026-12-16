@@ -1,4 +1,4 @@
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from lncrawl.core import Chapter, Novel, PageSoup
 from sources.en.c.chrysanthemumgarden import ChrysanthemumGarden
@@ -91,26 +91,107 @@ def test_wtrlab_uses_raw_id_and_post_for_chapter_download():
     assert "<p>Line 1</p>" in body
 
 
-def test_novelfire_reads_synopsis_tags_and_fallback_content():
+def test_novelfire_novel_metadata_and_ordered_paginated_toc():
     crawler = NovelFireCrawler()
-    crawler.novel_url = "https://novelfire.net/book/test"
+    novel = Novel(url="http://novelfire.net/book/test/")
     page = PageSoup.create(
-        '<h1>Title</h1><span itemprop="author">Author</span><div class="cover"><img src="/c.jpg"/></div>'
-        '<div class="summary"><div class="content"><p>Line 1</p><p>Line 2</p></div></div>'
+        '<h1 class="novel-title">Title</h1><span itemprop="author">Author</span>'
+        '<meta property="og:image" content="//cdn.example.test/cover.jpg">'
+        '<section class="summary"><div class="content"><p>Line 1</p><p>Line 2</p>'
+        '<span class="expand">Show More</span></div></section>'
         '<div class="categories"><a class="property-item">Action</a></div>'
+        '<div class="header-stats"><span class="ongoing">Ongoing</span></div>'
+        '<div class="alternative-titles">Alternative Names: Alias; 別名; Title</div>'
     )
-    with (
-        patch.object(crawler, "get_soup", side_effect=[page, PageSoup.create("<ul></ul>")]),
-        patch("time.sleep"),
-    ):
-        crawler.read_novel_info()
-    assert crawler.novel_synopsis == "Line 1\nLine 2"
-    assert crawler.novel_tags == ["Action"]
+    first = PageSoup.create(
+        '<ul class="chapter-list"><li><a title="Prologue" href="/book/test/chapter-1">0</a></li></ul>'
+        '<ul class="pagination"><li><a href="?page=2">2</a></li></ul>'
+    )
+    second = PageSoup.create(
+        '<ul class="chapter-list">'
+        '<li><a href="http://novelfire.net/book/test/chapter-1#dup">Prologue</a></li>'
+        '<li><a href="/book/test/chapter-2"><span>Chapter 50</span> Last</a></li></ul>'
+        '<a rel="next" href="/book/test/chapters">Next</a>'
+    )
+    with patch.object(crawler.scraper, "get_soup", side_effect=[page, first, second]) as get_soup:
+        crawler.read_novel(novel)
 
-    chapter_page = PageSoup.create('<div class="chapter-content"><p>Story text</p></div>')
-    with patch.object(crawler, "get_soup", return_value=chapter_page):
-        body = crawler.download_chapter_body(Chapter(id=1, url="https://novelfire.net/ch1"))
-    assert "Story text" in body
+    assert get_soup.call_args_list == [
+        call("https://novelfire.net/book/test"),
+        call("https://novelfire.net/book/test/chapters"),
+        call("https://novelfire.net/book/test/chapters?page=2"),
+    ]
+    assert (novel.title, novel.author, novel.status) == ("Title", "Author", "Ongoing")
+    assert novel.aliases == ["Alias", "別名"]
+    assert novel.cover_url == "https://cdn.example.test/cover.jpg"
+    assert novel.synopsis == "Line 1\nLine 2"
+    assert novel.tags == ["Action"]
+    assert [(chapter.id, chapter.title, chapter.url) for chapter in novel.chapters] == [
+        (1, "Prologue", "https://novelfire.net/book/test/chapter-1"),
+        (2, "Chapter 50 Last", "https://novelfire.net/book/test/chapter-2"),
+    ]
+    assert novel.chapter_count == 2
+    assert novel.latest_chapter == "Chapter 50 Last"
+
+
+def test_novelfire_search_separates_total_from_latest_and_accepts_sparse_cards():
+    crawler = NovelFireCrawler()
+    page = PageSoup.create(
+        '<ul class="novel-list">'
+        '<li class="novel-item"><a href="/book/example"><h4>A &amp; B</h4>'
+        '<figure class="novel-cover"><img data-src="http://cdn.example.test/cover.jpg"></figure>'
+        '<span><i class="icon-book-open"></i> 1,234 Chapters</span></a>'
+        '<a href="/book/example/chapter-1234">Chapter 1,300.5</a></li>'
+        '<li class="novel-item"><h4><a href="/book/sparse">Sparse</a></h4></li>'
+        "</ul>"
+    )
+    with patch.object(crawler.scraper, "get_soup", return_value=page) as get_soup:
+        main, sparse = list(crawler.search("A & B"))
+    get_soup.assert_called_once_with("https://novelfire.net/search?keyword=A+%26+B&type=title")
+    assert (main.title, main.chapter_count, main.latest_chapter) == (
+        "A & B",
+        1234,
+        "Chapter 1,300.5",
+    )
+    assert main.cover_url == "https://cdn.example.test/cover.jpg"
+    assert sparse.title == "Sparse"
+    assert "chapter_count" not in sparse
+
+
+def test_novelfire_keeps_toc_when_optional_novel_metadata_is_missing():
+    crawler = NovelFireCrawler()
+    novel = Novel(url="https://novelfire.net/book/sparse")
+    page = PageSoup.create("<h1>Sparse</h1>")
+    toc = PageSoup.create(
+        '<ul class="chapter-list"><li><a href="/book/sparse/chapter-1">Prologue</a></li></ul>'
+    )
+    with patch.object(crawler.scraper, "get_soup", side_effect=[page, toc]):
+        crawler.read_novel(novel)
+    assert novel.title == "Sparse"
+    assert [chapter.title for chapter in novel.chapters] == ["Prologue"]
+
+
+def test_novelfire_keeps_story_below_nested_chapter_heading():
+    crawler = NovelFireCrawler()
+    page = PageSoup.create(
+        '<div class="content">Sidebar</div><div class="chapter-content">'
+        '<div class="nf-ads"><p id="pf-123">Sponsored slot</p></div>'
+        "<nf-banner><p>Injected widget</p></nf-banner>"
+        "<section><h3><span>Chapter 1: The Start</span></h3>"
+        "<p>Chapter 1 of the diary was blank.</p><p>End of the story.</p>"
+        "<p>Translator: A. Person</p></section></div>"
+    )
+    chapter = Chapter(id=1, url="http://novelfire.net/book/test/chapter-1")
+    with patch.object(crawler.scraper, "get_soup", return_value=page) as get_soup:
+        crawler.download_chapter(chapter)
+    get_soup.assert_called_once_with("https://novelfire.net/book/test/chapter-1")
+    assert "Chapter 1 of the diary was blank." in chapter.body
+    assert "End of the story." in chapter.body
+    assert "Translator: A. Person" in chapter.body
+    assert "The Start" not in chapter.body
+    assert "Injected widget" not in chapter.body
+    assert "Sponsored slot" not in chapter.body
+    assert "Sidebar" not in chapter.body
 
 
 def test_novelhall_broadens_catalog_selector():
