@@ -6,6 +6,28 @@ from lncrawl.core import Chapter, PageSoup
 from sources.en.n.novelbuddy import NovelbuddyCrawler
 
 
+def test_search_preserves_reported_count_separately_from_latest():
+    crawler = NovelbuddyCrawler()
+    item = {
+        "name": "Slime", "url": "https://novelbuddy.me/slime", "status": "ongoing",
+        "cover": "/slime.jpg", "alternative_names": ["Another title"],
+        "authors": [{"name": "A"}], "stats": {"chapters_count": 140},
+        "latest_chapters": [{"number": "132.5", "body": "not a preview"}],
+    }
+    try:
+        with patch.object(crawler.scraper, "get_json", return_value={"data": {"items": [item]}}) as api:
+            hit, = crawler.search("Slime")
+            api.assert_called_once()
+        assert hit.info == "ongoing"
+        assert hit.metadata["chapters_count"] == 140
+        assert hit.metadata["latest_chapters"] == [{"number": "132.5"}]
+        assert hit.metadata["alternative_names"] == ["Another title"]
+        assert hit.metadata["cover"] == "/slime.jpg"
+        assert hit.metadata["authors"][0]["name"] == "A"
+    finally:
+        crawler.close()
+
+
 @pytest.mark.parametrize("origin", NovelbuddyCrawler.base_url)
 def test_chapter_excludes_reader_controls_and_preserves_story(origin):
     crawler = NovelbuddyCrawler()

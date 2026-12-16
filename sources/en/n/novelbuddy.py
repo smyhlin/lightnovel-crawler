@@ -28,10 +28,28 @@ class NovelbuddyCrawler(SoupTemplate):
     def search(self, query: str) -> Iterable[SearchResult]:
         data = self.scraper.get_json(f"{API_URL}/titles/search", params={"q": query})
         for item in (data.get("data") or {}).get("items") or []:
+            # Keep book fields from this response, not the synopsis, chapter
+            # bodies or the full API object. Latest numbers aren't totals.
+            metadata = {
+                key: item[key]
+                for key in (
+                    "cover", "cover_url", "authors", "author", "alternative_names",
+                    "alternative_name", "other_names", "aliases", "chapters_count", "status",
+                    "alt_names", "alt_name",
+                )
+                if item.get(key)
+            }
+            stats = item.get("stats")
+            if isinstance(stats, dict) and stats.get("chapters_count"):
+                metadata["chapters_count"] = stats["chapters_count"]
+            latest = item.get("latest_chapters")
+            if isinstance(latest, list) and latest and isinstance(latest[0], dict):
+                metadata["latest_chapters"] = [{"number": latest[0].get("number")}]
             yield SearchResult(
                 title=item.get("name") or "",
                 url=self.absolute_url(item.get("url") or ""),
                 info=item.get("status") or "",
+                metadata=metadata,
             )
 
     def get_novel_soup(self, novel: Novel) -> PageSoup:
