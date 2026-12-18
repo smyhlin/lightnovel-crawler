@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.14.0-ranobe.1] - 2026-12-18
+
+### Added
+
+- **Korean (`ko`) source:** `novel.naver.com` (`sources/ko/navernovel.py`), searching `best` and `challenge` listings.
+- **Japanese (`ja`) sources:** `kakuyomu.jp` (`__NEXT_DATA__` / `__APOLLO_STATE__` table of contents) and `novel18.syosetu.com` (`api.syosetu.com/novel18api/api/` with `over18=yes` cookie).
+- **Chinese (`zh`) sources:** `quanben.io` (JSONP cipher decoder), `uukanshu.cc`, `czbooks.net`, and `twkan.cc`.
+
+### Changed
+
+- **Search capability inference:** `SoupTemplate.__init_subclass__` (`lncrawl/core/template.py`) and `LegacyCrawler` (`lncrawl/core/legacy.py`) now automatically infer `can_search = True` when a subclass implements search methods or selectors (unless explicitly set).
+- **Migrated English (`en`) domains:** updated `mvlempyr.py` (`mvlempyr.io`), `novelbin.py` (`novelbin.com` / `novelbin.cc`), `ranobes.py` (`ranobes.net`), and `fanmtl.py` (`fanmtl.com`).
+- **Repaired Japanese (`ja`) parsers:** upgraded `syosetu.py` to the official `api.syosetu.com/novelapi/api/` JSON API with fallback selectors; fixed `#maind span` selector typo, `over18=off` cookie, and `Referer` handling in `syosetuorg.py`.
+- **Repaired Chinese (`zh`) parsers:** updated `xbanxia.py` (`xbanxia.cc` + null-guard/fallback), `piaotian.py` (`piaotia.com`/`ptwxz.com`, `gb18030`, stopped mutating global headers), `ixdzs.py` (`ixdzs8.com`/`ixdzs8.tw` + URL-encoded query), and `ddxsss.py` (removed dead `ddxss.cc` and expired `hm` cookie, set `can_search = False` for `ddtxt8.cc`).
+- **Documentation & branding:** refreshed `README.md` for the Ranobe Crawler headless engine with verified live catalog stats (489 total / 155 searchable across 14 language groups).
+
+### Removed
+
+- **33 dead, manga-mirror, ad-hijack, and duplicate English (`en`) files:**
+  - Manga / ad-hijacks (8): `bato.py`, `mangabuddy.py`, `toonily.py`, `mangatx.py`, `lightnovelreader.py`, `wuxiamtl.py`, `wuxiapub.py`, `novelgate.py`.
+  - Dead / origin-down (19): `allnovel.py`, `readmtl.py`, `cangji.py`, `dragon_tea.py`, `eatapplepies.py`, `leafstudio.py`, `librarynovel.py`, `lightnovel_io.py`, `lightnovelpuborg.py`, `mysticalmerries.py`, `novelmtl.py`, `novelonlinefree.py`, `novlove.py`, `ontimestory.py`, `pandanovelco.py`, `readonlinenovels.py`, `wondernovels.py`, `wuxiacity.py`, `wuxiaworldio.py`.
+  - Shut down / duplicate redirect wrappers (6): `lightnovelpub.py`, `lightnovelworld.com.py`, `fansmtl.py`, `novelfullme.py`, `readwn.py`, `volarenovels.py`.
+- **4 dead Chinese (`zh`) files & dead mirrors:** deleted `daocaorenshuwu.py`, `uukanshu.py`, `uukanshu_sj.py`, `xnunu.py`; pruned dead/parked mirrors in `27k.py`, `69shuba.cx.py`, `69shuba.py`, and `shw5.py`.
+
 ## [Unreleased]
 
 ### Added

@@ -1,17 +1,41 @@
-# Ranobe Workspace — headless crawler
+<div align="center">
 
-This fork packages the crawler as a **one-job EPUB engine for the Ranobe Workspace Worker**.
-Use `Dockerfile.workspace` from the root of this checkout, not the upstream server image,
-PyPI package or desktop installer.
+<img src="https://raw.githubusercontent.com/smyhlin/lightnovel-crawler/dev/res/lncrawl-icon.png" width="104" alt="Ranobe Crawler" />
+
+# Ranobe Crawler
+
+**Curated light novel, web novel, and ranobe crawler for [Ranobe Workspace](https://github.com/smyhlin/lightnovel-crawler).**<br>
+Headless one-job EPUB engine with cleaned, verified multi-language text-fiction sources.
+
+[![Release](https://img.shields.io/github/v/release/smyhlin/lightnovel-crawler?include_prereleases&label=release&color=4f46e5)](https://github.com/smyhlin/lightnovel-crawler/releases)
+[![Sources](https://img.shields.io/badge/sources-489%20total%20%7C%20155%20searchable-059669)](#source-catalog)
+[![Python](https://img.shields.io/badge/python-3.14%20(container)-3776ab?logo=python&logoColor=white)](Dockerfile.workspace)
+[![License](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
+
+[**Headless Worker**](#headless-worker-docker) ·
+[**Source Catalog**](#source-catalog) ·
+[**CLI Usage**](#cli-usage) ·
+[**What's Changed**](#whats-changed-in-this-fork) ·
+[**Changelog**](CHANGELOG.md) ·
+[**Upstream**](https://github.com/lncrawl/lightnovel-crawler)
+
+</div>
+
+This fork of [`lncrawl/lightnovel-crawler`](https://github.com/lncrawl/lightnovel-crawler) is maintained strictly for **light novels, web novels, and ranobe** (no manga mirrors, ad-hijack domains, or dead parsers). It packages a **stateless, one-job EPUB engine** for the Ranobe Workspace Worker while keeping a normal development checkout compatible with upstream CLI tools.
+
+---
+
+## Headless Worker (Docker)
+
+Use `Dockerfile.workspace` from the root of this repository (not the upstream server image, PyPI package, or desktop installer):
 
 ```bash
 docker build -f Dockerfile.workspace -t ranobe-lncrawl .
 docker run --rm --network none ranobe-lncrawl python -m lncrawl dev check-sources
-docker run --rm ranobe-lncrawl python -m lncrawl crawl --help
+docker run --rm --network none ranobe-lncrawl python -m lncrawl crawl --help
 ```
 
-To download a novel you have permission to access, set `URL` to its details page on a
-supported site. Give each job a **new private directory** and mount it at `/data`:
+To crawl a novel into a private per-job directory mounted at `/data`:
 
 ```bash
 job=$(mktemp -d)
@@ -19,9 +43,7 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$job:/data" ranobe-lncrawl \
   python -m lncrawl crawl "$URL" -f epub --all
 ```
 
-For a chapter range use `--range START END` instead of `--all`. Both endpoints are
-inclusive, counting from 1 in the source's chapter list. For example, to fetch chapters
-5 through 12 with the Worker-style invocation:
+To fetch an inclusive chapter range (1-based index in the source's chapter list) using the Worker invocation:
 
 ```bash
 job=$(mktemp -d)
@@ -29,393 +51,95 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$job:/data" ranobe-lncrawl \
   python -m lncrawl crawl --noin --range 5 12 -f epub --rate-limit 1 -- "$URL"
 ```
 
-`--first N` and `--last N` also work. The command prints the EPUB path under
-`/data/novels/<id>/artifacts/`. Keep the EPUB and discard the job directory when done;
-it also contains temporary download data. The engine uses the bundled source catalog
-without syncing remote code. It has no interactive prompts, server, desktop UI, accounts,
-mail, translation service or language server. Its SQLite scratch space is private to
-the process and does not connect to an existing library.
+- `--first N` and `--last N` are also supported.
+- Output EPUBs are written to `/data/novels/<id>/artifacts/`. Keep the EPUB and remove the temporary job directory afterwards.
+- The container ships `/opt/lncrawl/.venv/bin/python` (Python 3.14) on `PATH` and `/opt/lncrawl/sources/_index.json` with **no fixed entrypoint**, **no remote code sync**, and **no interactive prompts, web UI, accounts, mail, translation service, or language server**.
+- Per-job storage is isolated to process-local SQLite scratch space via `LNCRAWL_DATA_PATH` and `LNCRAWL_CONFIG`.
+- Dependencies for the `workspace` group are locked in `uv.lock`; update them with `uv lock --python 3.14` when crawler imports change.
 
-For Compose, set `build.context` to this checkout and `build.dockerfile` to
-`Dockerfile.workspace`. The image supplies `/opt/lncrawl/.venv/bin/python` (Python 3.14)
-on `PATH`, `/opt/lncrawl/sources/_index.json`, and no fixed entrypoint. A Worker can
-override the command and set `LNCRAWL_DATA_PATH` and `LNCRAWL_CONFIG` per job.
-The `workspace` dependency group is frozen in `uv.lock`; update it with
-`uv lock --python 3.14` when crawler imports change. The Dockerfile-specific allowlist
-selects engine files, and `workspace/lncrawl/` supplies the headless entry point and
-scratch storage. A normal development checkout still runs the full upstream application.
+For Docker Compose, set `build.context` to this checkout and `build.dockerfile` to `Dockerfile.workspace`.
 
 ---
 
-## Upstream distribution and development reference
+## Source Catalog
 
-The installation, UI and server instructions below describe the original full distribution,
-not the Ranobe Workspace image.
+Current live catalog verified against WorkPc egress (**489 total / 155 searchable** across 14 language groups):
 
-<div align="center">
+| Language | Total | Searchable | Highlights |
+| --- | ---: | ---: | --- |
+| English (`en`) | 370 | 93 | `mvlempyr.io`, `novelbin.com` / `novelbin.cc`, `ranobes.net`, `fanmtl.com`, `novelbuddy.me`, `royalroad.com` |
+| Chinese (`zh`) | 24 | 10 | `69shuba.cx`, `czbooks.net`, `ixdzs8.com`, `ixdzs8.tw`, `piaotia.com`, `ptwxz.com`, `quanben.io`, `twkan.cc`, `uukanshu.cc`, `xbanxia.cc` |
+| Indonesian (`id`) | 22 | 6 | Includes `indowebnovel.com` / `.id` |
+| Multi (`multi`) | 17 | 14 | Cross-language catalogs |
+| Russian (`ru`) | 14 | 4 | Includes `ranobelib.me` (supports Bearer token auth) |
+| Portuguese (`pt`) | 7 | 5 | Active PT/BR sources |
+| French (`fr`) | 7 | 3 | Active FR sources |
+| Spanish (`es`) | 6 | 3 | Active ES sources |
+| Vietnamese (`vi`) | 5 | 4 | Active VI sources |
+| Ukrainian (`uk`) | 4 | 4 | `baka.in.ua`, `zenko.online`, `smakolykytl.site` (+ test mirror) |
+| Japanese (`ja`) | 4 | 4 | `ncode.syosetu.com`, `novel18.syosetu.com`, `kakuyomu.jp`, `syosetu.org` |
+| Turkish (`tr`) | 4 | 3 | Active TR sources |
+| Arabic (`ar`) | 4 | 1 | Active AR sources |
+| Korean (`ko`) | 1 | 1 | `novel.naver.com` (`best` & `challenge`) |
+| **Total** | **489** | **155** | |
 
-<img src="https://raw.githubusercontent.com/lncrawl/lightnovel-crawler/master/res/lncrawl-icon.png" width="112" alt="Lightnovel Crawler" />
-
-# Lightnovel Crawler
-
-**Turn a web novel into an e-book with one command —<br>
-or run a private server that keeps your whole library<br>
-downloaded, translated, and readable in the browser.**
-
-[![PyPI](https://img.shields.io/pypi/v/lightnovel-crawler.svg?logo=pypi&logoColor=white)](https://pypi.org/project/lightnovel-crawler/)
-[![Python](https://img.shields.io/pypi/pyversions/lightnovel-crawler.svg?logo=python&logoColor=white)](https://pypi.org/project/lightnovel-crawler/)
-[![Downloads](https://static.pepy.tech/badge/lightnovel-crawler)](https://pepy.tech/project/lightnovel-crawler)
-[![Docker](https://img.shields.io/badge/ghcr.io-lightnovel--crawler-2496ed?logo=docker&logoColor=white)](https://github.com/lncrawl/lightnovel-crawler/pkgs/container/lightnovel-crawler)
-[![License](https://img.shields.io/badge/license-GPLv3-blue.svg)](https://github.com/lncrawl/lightnovel-crawler/blob/master/LICENSE)
-<br>
-[![Build and Publish](https://github.com/lncrawl/lightnovel-crawler/actions/workflows/release.yml/badge.svg)](https://github.com/lncrawl/lightnovel-crawler/actions/workflows/release.yml)
-[![Lint](https://github.com/lncrawl/lightnovel-crawler/actions/workflows/lint.yml/badge.svg)](https://github.com/lncrawl/lightnovel-crawler/actions/workflows/lint.yml)
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/lncrawl/lightnovel-crawler)
-
-[**Download**](https://github.com/lncrawl/lightnovel-crawler#install) ·
-[**Supported sources**](https://github.com/lncrawl/lightnovel-crawler/blob/master/SOURCES.md) ·
-[**Web app**](https://github.com/lncrawl/lightnovel-crawler#the-web-app) ·
-[**Command line**](https://github.com/lncrawl/lightnovel-crawler#the-command-line) ·
-[**Changelog**](https://github.com/lncrawl/lightnovel-crawler/blob/master/CHANGELOG.md) ·
-[**Contributing**](https://github.com/lncrawl/lightnovel-crawler/blob/master/.github/CONTRIBUTING.md)
-
-</div>
+See [`SOURCES.md`](SOURCES.md) for the full upstream-generated table (run `python scripts/index_gen.py` to regenerate after bulk source changes).
 
 ---
 
-```bash
-pip install -U lightnovel-crawler
+## What's Changed in This Fork
 
-lncrawl crawl "https://example.com/novel/page" -f epub --all
-```
+- **Search Capability Inference (`lncrawl/core/template.py`, `lncrawl/core/legacy.py`):**
+  `SoupTemplate.__init_subclass__` and `LegacyCrawler` now automatically infer `can_search = True` when a source defines search hooks/selectors (unless explicitly overridden), fixing previously hidden searchable sources across the index.
+- **English (`en`) Cleanup & Domain Migrations:**
+  Removed **33 dead, manga-mirror, ad-hijack, and duplicate redirect files** (`bato`, `mangabuddy`, `toonily`, `mangatx`, `lightnovelreader`, `wuxiamtl`, `wuxiapub`, `novelgate`, `lightnovelpub`, `lightnovelworld`, `allnovel`, `readmtl`, `volarenovels`, `readwn`, `fansmtl`, `novelfullme`, and 17 more origin-down parsers). Updated active domains for `mvlempyr.io`, `novelbin.cc` (alongside `novelbin.com`), `ranobes.net`, and `fanmtl.com`.
+- **Japanese (`ja`) Upgrades & Additions:**
+  Upgraded `syosetu.py` to the official `api.syosetu.com/novelapi/api/` JSON API, fixed `syosetuorg.py` selector typo and `over18=off` cookie handling, and added `kakuyomu.jp` (`__NEXT_DATA__` / `__APOLLO_STATE__`) and `novel18.syosetu.com` (`novel18api` + `over18=yes`).
+- **Chinese (`zh`) Repairs, Additions & Cleanup:**
+  Repaired `xbanxia.cc`, `piaotia.com`/`ptwxz.com` (`gb18030`, no global header mutation), `ixdzs8.com`/`ixdzs8.tw`, and `ddtxt8.cc`. Added `quanben.io`, `uukanshu.cc`, `czbooks.net`, and `twkan.cc`. Deleted 4 dead files (`daocaorenshuwu`, `uukanshu`, `uukanshu_sj`, `xnunu`) and pruned dead/parked mirrors.
+- **Korean (`ko`) Support:**
+  Added `sources/ko/navernovel.py` for `novel.naver.com` (`best` and `challenge` listings).
+- **Ranobe Workspace Engine Features:**
+  Combined chapter intervals into a single EPUB with a 20,000-chapter ceiling, Ukrainian sources (`baka.in.ua`, `zenko.online`, `smakolykytl.site`), multi-proxy session distribution, and metadata-preserving `novelbuddy` search.
 
-That is the whole download path: it discovers the chapter list, fetches every chapter, and
-writes an EPUB you can put on an e-reader. The same package also ships a server — one command
-turns it into a multi-user library with a browser reader, translations, and scheduled
-re-downloads of the stories you follow.
+---
 
-<!-- auto generated source count -->
+## CLI Usage
 
-Currently **361 sources** across 11 languages, served by **446 crawlers**.
-
-<!-- auto generated source count -->
-
-[![The web app](https://raw.githubusercontent.com/lncrawl/lightnovel-crawler/master/res/screenshots/novels.png)](https://raw.githubusercontent.com/lncrawl/lightnovel-crawler/master/res/screenshots/novels.png)
-
-> **Personal use only.** Sites publish fiction under their own terms and copyright. Use this
-> for personal backups of content you have legitimate access to. Do not redistribute or sell
-> someone else's work.
-
-## What you get
-
-|                                                |                                                                                                                                                                                                                                                    |
-| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Hundreds of sites, one interface**           | Every source is a small crawler file with the same contract, so a URL is all you supply. Search runs across every source that supports it. The [full list](https://github.com/lncrawl/lightnovel-crawler/blob/master/SOURCES.md) is regenerated by CI. |
-| **A library, not a downloads folder**          | Shelve novels into libraries, favourite them, and re-download when a story updates. Reading history and progress follow you between devices.                                                                                                        |
-| **Reads in the browser**                       | A paginated reader with fonts, themes and text-to-speech — so a download is readable the moment it finishes, without exporting anything first.                                                                                                      |
-| **Translates while it downloads**              | Multi-engine translation with failover, driven by [`lncrawl-translator`](https://pypi.org/project/lncrawl-translator/). A per-novel glossary keeps character and place names consistent across every chapter.                                       |
-| **Eighteen output formats**                    | EPUB, TXT and JSON on their own; the rest through Calibre. One download can produce several at once, per volume or whole-novel.                                                                                                                     |
-| **Made for more than one person**              | Accounts with tiers and quotas, e-mail notification on job completion, announcements, feedback, and admin screens for all of it.                                                                                                                    |
-| **Knows _why_ a site said no**                 | Blocks are diagnosed rather than retried — see [below](https://github.com/lncrawl/lightnovel-crawler#when-a-site-says-no). A challenge page served as `200` is a failure, not a chapter.                                                             |
-| **Fix a source without leaving the browser**   | The source editor gives you the crawler file with completions and diagnostics from a real language server, and a test run that streams its results back.                                                                                            |
-| **Scriptable end to end**                      | Everything the web app does goes through a documented REST API — OpenAPI at `/docs`, ReDoc at `/redoc`.                                                                                                                                             |
-
-## Install
-
-Pick **one**. All three ship the same engine, the same sources and the same web app.
-
-### Standalone — no Python needed
-
-| Platform | Download                                                                |
-| -------- | ----------------------------------------------------------------------- |
-| Windows  | [📦 lncrawl.exe](https://go.bitanon.dev/lncrawl-windows)                |
-| Linux    | [📦 lncrawl](https://go.bitanon.dev/lncrawl-linux)                      |
-| macOS    | [📦 lncrawl](https://go.bitanon.dev/lncrawl-mac)                        |
-
-Run it and the desktop app opens with no login.
-[Older versions](https://github.com/lncrawl/lightnovel-crawler/releases) are on the releases
-page.
-
-[![Tutorial](https://raw.githubusercontent.com/lncrawl/lightnovel-crawler/master/res/screenshots/tutorial.png)](https://raw.githubusercontent.com/lncrawl/lightnovel-crawler/master/res/screenshots/tutorial.png)
-
-### pip — the CLI and the server
-
-Python 3.9 or newer.
+From a local Python checkout (or inside the container):
 
 ```bash
-pip install -U lightnovel-crawler
-lncrawl -h
+# First 10 chapters as EPUB
+python -m lncrawl crawl "$URL" --first 10 -f epub
+
+# Specific inclusive chapter range
+python -m lncrawl crawl --noin --range 5 12 -f epub --rate-limit 1 -- "$URL"
+
+# Download everything in EPUB and JSON
+python -m lncrawl crawl "$URL" --all -f epub json
+
+# Check bundled source integrity
+python -m lncrawl dev check-sources
 ```
 
-_If `pip` fails, try `python -m pip install -U lightnovel-crawler`. If `lncrawl` is not on your
-PATH, `python -m lncrawl` works the same._
+---
 
-<details>
-<summary>Install straight from the repository</summary>
+## Development
 
 ```bash
-# latest stable
-pip install -U git+https://github.com/lncrawl/lightnovel-crawler.git#egg=lightnovel-crawler
+# Regenerate source metadata index (when updating upstream-style index files)
+python scripts/index_gen.py
 
-# development branch — newest fixes, no stability promise
-pip install -U https://github.com/lncrawl/lightnovel-crawler/tarball/refs/heads/dev#egg=lightnovel-crawler
+# Run source checks
+python -m lncrawl dev check-sources
+
+# Update locked workspace dependencies for Python 3.14
+uv lock --python 3.14
 ```
 
-</details>
+---
 
-<!-- auto generated command line output -->
+## License & Attribution
 
-```text
-$ lncrawl -h
-Usage: lncrawl [OPTIONS] COMMAND [ARGS]...                                     
-                                                                                
-╭─ Options ────────────────────────────────────────────────────────────────────╮
-│ --verbose             -l              Log levels: -l = warn, -ll = info,     │
-│                                       -lll = debug                           │
-│ --config              -c      <path>  Config file                            │
-│ --install-completion                  Install completion for the current     │
-│                                       shell.                                 │
-│ --show-completion                     Show completion for the current shell, │
-│                                       to copy it or customize the            │
-│                                       installation.                          │
-│ --help                -h              Show this message and exit.            │
-╰──────────────────────────────────────────────────────────────────────────────╯
-╭─ Commands ───────────────────────────────────────────────────────────────────╮
-│ app      Launches the web application.                                       │
-│ version  Show current version.                                               │
-│ dev      Run development commands.                                           │
-│ config   View and modify configuration settings.                             │
-│ sources  Manage sources.                                                     │
-│ crawl    Crawl from novel page URL.                                          │
-│ search   Search for novels by query string.                                  │
-│ server   Run web server.                                                     │
-╰──────────────────────────────────────────────────────────────────────────────╯
-```
-
-<!-- auto generated command line output -->
-
-### Docker — the home server
-
-```bash
-mkdir -p lncrawl-data
-docker run -d --name lncrawl-server \
-  -v ./lncrawl-data:/data \
-  -p 8181:8181 \
-  -e TZ=Europe/London \
-  ghcr.io/lncrawl/lightnovel-crawler -ll server
-```
-
-Open **http://localhost:8181** and sign in with `admin` / `admin`. Change that password in
-**Settings → Account** before anyone else can reach the port.
-
-> **Set `TZ`.** A container's clock is UTC, and a browser whose timezone disagrees with where
-> its address geolocates reads as a robot. Measured in this image: **1 of 3 challenged sites
-> cleared on the default clock, 3 of 3 with `TZ`** set to the zone your address looks like it
-> is in. It matters more than it sounds — see
-> [When a site says no](https://github.com/lncrawl/lightnovel-crawler#when-a-site-says-no).
-
-## The web app
-
-`lncrawl app` opens it as a desktop window with no login. `lncrawl server` runs it for the
-network, with accounts — the same thing the Docker image starts.
-
-1. **Crawlers** lists every supported site, or paste a novel URL straight into the search bar.
-2. Pick the chapters — a range, or all of them.
-3. Pick the output formats, and a language if you want it translated.
-4. **Requests** tracks the job while it runs.
-5. Read it in the browser, or download the file.
-
-Saving a novel to a **Library** is what makes the next update cheap: re-download fetches only
-the chapters that appeared since.
-
-|                                                                                                                                                                                                                                              |                                                                                                                                                                                                                                                     |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [![Crawlers](https://raw.githubusercontent.com/lncrawl/lightnovel-crawler/master/res/screenshots/crawlers.png)](https://raw.githubusercontent.com/lncrawl/lightnovel-crawler/master/res/screenshots/crawlers.png)                              | [![Requests](https://raw.githubusercontent.com/lncrawl/lightnovel-crawler/master/res/screenshots/requests.png)](https://raw.githubusercontent.com/lncrawl/lightnovel-crawler/master/res/screenshots/requests.png)                                     |
-| [![Reader](https://raw.githubusercontent.com/lncrawl/lightnovel-crawler/master/res/screenshots/reader.png)](https://raw.githubusercontent.com/lncrawl/lightnovel-crawler/master/res/screenshots/reader.png)                                    | [![Libraries](https://raw.githubusercontent.com/lncrawl/lightnovel-crawler/master/res/screenshots/libraries.png)](https://raw.githubusercontent.com/lncrawl/lightnovel-crawler/master/res/screenshots/libraries.png)                                  |
-
-## The command line
-
-```bash
-# first 10 chapters as EPUB
-lncrawl crawl "https://example.com/novel/page" -f epub --first 10
-
-# everything, in two formats
-lncrawl crawl "https://example.com/novel/page" -f epub -f txt --all
-
-# only the chapters that are not downloaded yet
-lncrawl crawl "https://example.com/novel/page" -f epub --resume
-
-# find it by title instead
-lncrawl search "The Beginning After The End"
-
-# what does this build know about a site?
-lncrawl dev explain https://example.com/
-
-# open the app, or serve it
-lncrawl app
-lncrawl server --port 8181
-```
-
-Any URL from a [supported source](https://github.com/lncrawl/lightnovel-crawler/blob/master/SOURCES.md)
-works. `lncrawl <command> -h` documents the rest, and `lncrawl config` reads and writes the
-settings the web app shows under **Settings**.
-
-## Output formats
-
-| Format       | Calibre | Best for                        |
-| ------------ | :-----: | ------------------------------- |
-| 📚 **epub**  |         | Most e-readers and reading apps |
-| 📃 **txt**   |         | Any text editor                 |
-| 🗂️ **json**  |         | Scripts and pipelines           |
-| 📄 **pdf**   |    ✓    | Print-ready, universal          |
-| 🔳 **azw3**  |    ✓    | Kindle (current)                |
-| 🔲 **mobi**  |    ✓    | Kindle (older devices)          |
-| 📓 **kepub** |    ✓    | Kobo                            |
-| 📝 **docx**  |    ✓    | Word, LibreOffice               |
-| 📑 **rtf**   |    ✓    | WordPad and others              |
-| 📔 **fb2**   |    ✓    | FB2 readers                     |
-| 🌐 **htmlz** |    ✓    | A book as one HTML bundle       |
-| 📕 **lit**   |    ✓    | MS Reader (obsolete)            |
-| 📗 **lrf**   |    ✓    | Sony readers                    |
-| 🗄️ **pdb**   |    ✓    | PalmOS (legacy)                 |
-| 📒 **pmlz**  |    ✓    | eReader / Palm Markup           |
-| 📘 **rb**    |    ✓    | RocketBook / REB1100            |
-| 📙 **tcr**   |    ✓    | Psion readers                   |
-| 📓 **snb**   |    ✓    | Shanda Bambook                  |
-
-The ticked formats are converted from the EPUB by
-[Calibre](https://calibre-ebook.com/download), which you install separately. On macOS and Linux
-its `ebook-convert` is found automatically; on Windows, add the Calibre folder to your `Path`.
-A server that would rather not carry Calibre can point the `calibre` config section at a remote
-[ebook-convert-api](https://github.com/lncrawl/ebook-convert-api) instead.
-
-## When a site says no
-
-Most of these sites sit behind bot detection, and a downloader that answers a block by retrying
-harder is a downloader that quietly stops working. This one reads _what_ is blocking before it
-reacts.
-
-- **It escalates only as far as it has to.** A plain request first, a different address when
-  the block is about where you came from, a real browser only when a challenge genuinely needs
-  one. Rotating the proxy at a rate limit is the reflex that makes things worse — the new
-  address gets throttled just the same, because the pacing was the problem.
-- **Challenges are solved in a browser you already have.** Firefox for preference, Chrome as
-  the fallback, hidden by default. The clearance is reused, so one solve covers a whole book
-  instead of one page.
-- **An empty page is a failure, not a success.** A challenge screen and a page of adverts both
-  answer `200`. Parsed as a chapter they produce a download that reports success and contains
-  nothing, which is the most common way a source breaks.
-
-Ask what it knows about any site:
-
-```console
-$ lncrawl dev explain https://aquareader.org/
-aquareader.org
-  binding layer : L9 Managed JavaScript challenge — reads a hybrid property, solve
-  tier          : direct (unproven)
-  pacing        : 3.0s mean interval
-  requests      : 0 ok / 5 failed
-  clearance     : none
-  ladder        : archive(0) direct(10)
-  exits         : direct
-```
-
-When a download fails you get that, not `403 after 3 retries` — which layer is blocking, what
-it reads, and whether anything you can configure would move it. A block on your address is
-answered by adding a proxy. A block that wants an account cannot be talked around, and it says
-so rather than retrying for an hour.
-
-The engine is [`lncrawl-scraper`](https://github.com/lncrawl/scraper), built and measured
-against a corpus of the source hosts in this repository. **What it will not do:** log into a
-site for you, pay a captcha-solving service, or pretend a site is reachable when it is not.
-
-## Supported sources
-
-The generated index — every source, its crawler, what it supports and who maintains it — lives
-in **[SOURCES.md](https://github.com/lncrawl/lightnovel-crawler/blob/master/SOURCES.md)**,
-together with the domains that were rejected and why.
-
-To request a site,
-[open an issue](https://github.com/lncrawl/lightnovel-crawler/issues/new/choose). To add one
-yourself: a source is a single file under
-[sources/](https://github.com/lncrawl/lightnovel-crawler/tree/master/sources)`/<lang>/<letter>/`,
-and if the site runs a CMS one of the shared templates in
-[lncrawl/templates/](https://github.com/lncrawl/lightnovel-crawler/tree/master/lncrawl/templates)
-already knows how to crawl it — those sources are about ten lines. Everything else declares a
-handful of selectors. The walkthrough is in
-[CONTRIBUTING.md](https://github.com/lncrawl/lightnovel-crawler/blob/master/.github/CONTRIBUTING.md#adding-a-source-crawler).
-
-## Contributing
-
-Bug fixes, new sources and documentation are all welcome.
-
-```bash
-git clone https://github.com/lncrawl/lightnovel-crawler.git
-cd lightnovel-crawler
-make install   # installs uv, syncs every dependency
-make start     # runs the server
-make lint      # pyright + ruff — run this before opening a PR
-```
-
-<details>
-<summary>The rest of the Makefile</summary>
-
-```bash
-# setup
-make setup            # install uv
-make install          # setup + uv sync (the default target)
-make sync             # uv sync only
-make upgrade          # setup + uv sync --upgrade
-
-# dev
-make start            # run the server
-make dev              # run with auto-reload (alias: make watch)
-make lint             # pyright + ruff format --check + ruff check
-make lint-fix         # ruff check --fix + ruff format
-make index-gen        # regenerate the source index and SOURCES.md
-make check-sources    # probe every source base URL over HTTP
-
-# version — writes lncrawl/VERSION
-make patch / minor / major
-
-# build
-make build            # wheel + executable + installer
-make build-wheel
-make build-exe
-
-# dependencies
-make add-dep <pkg>    # add a runtime dependency
-make add-dev <pkg>    # add a dev dependency
-make rm-dep <pkg>
-make rm-dev <pkg>
-
-# docker
-make docker-build
-make docker-up
-make docker-down
-make docker-logs
-
-# misc
-make clean            # remove .venv, build artifacts, caches
-make version          # print the current version
-```
-
-</details>
-
-The web UI is a separate repository,
-[lncrawl-web](https://github.com/lncrawl/lncrawl-web); its build is synced into this one by CI.
-[AGENTS.md](https://github.com/lncrawl/lightnovel-crawler/blob/master/AGENTS.md) holds the
-architecture and the invariants that break silently, and
-[CONTRIBUTING.md](https://github.com/lncrawl/lightnovel-crawler/blob/master/.github/CONTRIBUTING.md)
-covers setup, code style and how to add a source.
-[CI on forks](https://github.com/lncrawl/lightnovel-crawler/blob/master/.github/FORKING.md) ·
-[DeepWiki overview](https://deepwiki.com/lncrawl/lightnovel-crawler)
-
-![Repobeats](https://repobeats.axiom.co/api/embed/ecf3e93f676c27ba6404315e22523033d50aab45.svg "Repobeats analytics image")
-
-## Get help
-
-Questions, tips and showing off your setup:
-[GitHub Discussions](https://github.com/lncrawl/lightnovel-crawler/discussions). Bugs and
-source requests: [issues](https://github.com/lncrawl/lightnovel-crawler/issues/new/choose).
-Licensed under [GPLv3](https://github.com/lncrawl/lightnovel-crawler/blob/master/LICENSE).
+Licensed under the [GNU General Public License v3.0](LICENSE).
+Based on [lncrawl/lightnovel-crawler](https://github.com/lncrawl/lightnovel-crawler) by the Lightnovel Crawler Team.
