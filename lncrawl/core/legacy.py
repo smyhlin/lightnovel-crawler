@@ -10,6 +10,14 @@ if TYPE_CHECKING:
 
 
 class LegacyCrawler(CrawlerTemplate):
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        if (
+            "can_search" not in cls.__dict__
+            and cls.search_novel is not LegacyCrawler.search_novel
+        ):
+            cls.can_search = True
+
     def __init__(
         self,
         parser: Optional[str] = None,
