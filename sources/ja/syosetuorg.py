@@ -16,20 +16,29 @@ class SyosetuOrgCrawler(SoupTemplate):
     search_item_url_selector = ".novel_h a"
 
     novel_title_selector = "#maind span[itemprop='name']"
-    novel_author_selector = "#maindspan[itemprop='author'] a"
+    novel_author_selector = "#maind span[itemprop='author'] a"
     novel_tags_selector = '#maind span[itemprop="genre"] a'
     novel_synopsis_selector = "#maind .ss:nth-of-type(2)"
 
     novel_chapter_body_selector = "#honbun"
     request_rate_limit = 2
 
+    def initialize(self):
+        self.scraper.cookies.set("over18", "off", domain="syosetu.org")
+        self.scraper.headers.setdefault("Referer", "https://syosetu.org/")
+
     def build_search_url(self, query: str) -> str:
-        return search_url % quote_plus(query)
+        return search_url % quote_plus(query.strip())
 
     def search_novel_item_info(self, soup: PageSoup) -> str:
-        votes = soup.select_one(".attention").text
-        latest = soup.select_one(".left").get_text(" ", True)
-        return f"{latest} | {votes}"
+        votes_el = soup.select_one(".attention")
+        latest_el = soup.select_one(".left")
+        parts = []
+        if latest_el:
+            parts.append(latest_el.get_text(" ", True))
+        if votes_el:
+            parts.append(votes_el.get_text(strip=True))
+        return " | ".join(parts)
 
     def parse_title(self, soup: PageSoup, novel: Novel) -> None:
         title_tag = soup.select_one(self.novel_title_selector)
@@ -44,25 +53,19 @@ class SyosetuOrgCrawler(SoupTemplate):
         for tr in soup.select("#maind table tr"):
             tds = tr.select("td")
             if len(tds) == 1 and tds[0].get("colspan") == "2":
-                # volume header
                 strong = tds[0].select_one("strong")
                 if not strong:
                     continue
-
                 volume_id = len(novel.volumes) + 1
                 novel.volumes.append(Volume(id=volume_id, title=strong.text))
-
             elif len(tds) == 2:
-                # chapter row
                 a = tds[0].select_one("a[href]")
                 if not a:
                     continue
-
                 chapter_id = len(novel.chapters) + 1
                 if volume_id == 0:
                     volume_id = 1
                     novel.volumes.append(Volume(id=volume_id))
-
                 novel.chapters.append(
                     Chapter(
                         id=chapter_id,
@@ -75,6 +78,9 @@ class SyosetuOrgCrawler(SoupTemplate):
     def download_chapter(self, chapter: Chapter) -> None:
         soup = self.scraper.get_soup(chapter.url)
         contents = soup.select_one(self.novel_chapter_body_selector)
+        if not contents:
+            chapter.body = ""
+            return
         self.cleaner.clean_contents(contents)
         chapter.body = "".join([str(p) for p in contents.select("p") if p])
         if not chapter.body:
