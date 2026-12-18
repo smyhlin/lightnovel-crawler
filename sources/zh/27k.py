@@ -31,11 +31,7 @@ search_url = "https://so.27k.net/search/"
 
 class LeYueDu(LegacyCrawler):
     base_url = [
-        "https://so.27k.net",
-        "https://www.27k.net",
-        "https://m.27k.net",
-        "https://tw.27k.net",
-        "https://www.lreads.com",
+        "https://tw.27k.net/",
     ]
     request_rate_limit = 20
 

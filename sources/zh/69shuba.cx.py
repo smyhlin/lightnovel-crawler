@@ -31,8 +31,7 @@ search_url = "%s/modules/article/search.php"
 
 class sixnineshu(LegacyCrawler):
     base_url = [
-        "https://69shuba.cx",
-        "https://69shu.me",
+        "https://69shuba.cx/",
     ]
     request_rate_limit = 20
 

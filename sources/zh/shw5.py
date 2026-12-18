@@ -9,8 +9,6 @@ logger = logging.getLogger(__name__)
 class Shw5Crawler(LegacyCrawler):
     base_url = [
         "https://www.shw5.cc/",
-        "https://www.bq99.cc/",
-        "https://www.p2wt.com/",
     ]
 
     def read_novel_info(self):
