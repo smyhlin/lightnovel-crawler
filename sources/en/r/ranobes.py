@@ -32,7 +32,6 @@ def _book_url(base: str, href: str) -> str:
 class RanobeLibCrawler(SoupTemplate):
     base_url = [
         "https://ranobes.net/",
-        "https://ranobes.top/",
     ]
     can_search = True
     strip_reader_ads = True

@@ -20,7 +20,7 @@ def _cover(base: str, image: PageSoup) -> str:
 
 
 class NovelbinCrawler(NovelFullTemplate):
-    base_url = ["https://novelbin.com/", "https://novelbin.me/"]
+    base_url = ["https://novelbin.com/", "https://novelbin.cc/"]
     can_search = True
     request_rate_limit = 0.99
     strip_reader_ads = True

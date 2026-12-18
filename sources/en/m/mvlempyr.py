@@ -14,7 +14,6 @@ TAG_MODULUS = 1999999997
 class MVLEmpyrCrawler(SoupTemplate):
     base_url = [
         "https://www.mvlempyr.io/",
-        "https://www.mvlempyr.com/",
     ]
 
     novel_title_selector = ".novel-title"
