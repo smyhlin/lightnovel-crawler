@@ -4,64 +4,63 @@ import urllib.parse
 
 from lncrawl.core import Chapter, LegacyCrawler, Volume
 
-headers = {
-    "Cache-Control": "no-cache",
-    "Content-Type": "application/x-www-form-urlencoded",
-    "Origin": "https://www.piaotia.com",
-    "Referer": "https://www.piaotia.com/modules/article/search.php",
-}
-
 logger = logging.getLogger(__name__)
 
-novel_search_url = "%smodules/article/search.php"
-cover_image_url = "%sfiles/article/image/%s/%s/%ss.jpg"
+novel_search_url = "%s/modules/article/search.php"
+cover_image_url = "%s/files/article/image/%s/%s/%ss.jpg"
 
 
 class PiaoTian(LegacyCrawler):
     base_url = [
-        "https://www.piaotian.com",
-        "https://www.ptwxz.com",
-        "https://www.piaotia.com",
+        "https://www.piaotia.com/",
+        "https://www.ptwxz.com/",
     ]
 
     def search_novel(self, query):
-        query = urllib.parse.quote(query.encode("gbk"))
+        origin = "https://www.piaotia.com"
+        encoded_query = urllib.parse.quote(query.encode("gb18030", errors="ignore"))
         search = urllib.parse.quote(" 搜 索 ".encode("gbk"))
-        data = f"searchtype=articlename&searchkey={query}&Submit={search}"
-        headers["Origin"] = self.scraper.origin
-        headers["Referer"] = novel_search_url % self.scraper.origin
+        data = f"searchtype=articlename&searchkey={encoded_query}&Submit={search}"
+        req_headers = {
+            "Cache-Control": "no-cache",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Origin": origin,
+            "Referer": novel_search_url % origin,
+        }
 
         response = self.post_response(
-            novel_search_url % self.scraper.origin,
-            headers=headers,
+            novel_search_url % origin,
+            headers=req_headers,
             data=data,
         )
-        soup = self.make_soup(response, "gbk")
+        soup = self.make_soup(response, "gb18030")
 
         results = []
 
         # if there is only one result, the search page redirects to bookinfo page of that result
-        if response.url.startswith("%sbookinfo/" % self.scraper.origin):
-            author = soup.select("div#content table tr td[width]")[2].get_text()
-            author = author.replace("\xa0", "").replace("作 者：", "")
-            results.append(
-                {
-                    "title": soup.select_one("div#content table table table h1").get_text(),
-                    "url": response.url,
-                    "info": f"Author: {author}",
-                }
-            )
-
-        else:
-            for data in soup.select("div#content table tr")[1:]:
-                title = data.select_one("td a").get_text()
-                author = data.select("td")[2].get_text()
-                url = data.select_one("td a")["href"]
-
+        if "/bookinfo/" in response.url:
+            h1 = soup.select_one("div#content table table table h1")
+            if h1:
+                tds = soup.select("div#content table tr td[width]")
+                author = tds[2].get_text().replace("\xa0", "").replace("作 者：", "").strip() if len(tds) > 2 else ""
                 results.append(
                     {
-                        "title": title,
-                        "url": url,
+                        "title": h1.get_text(strip=True),
+                        "url": response.url,
+                        "info": f"Author: {author}",
+                    }
+                )
+        else:
+            for row in soup.select("div#content table tr")[1:]:
+                link = row.select_one("td a")
+                if not link or not link.get("href"):
+                    continue
+                tds = row.select("td")
+                author = tds[2].get_text(strip=True) if len(tds) > 2 else ""
+                results.append(
+                    {
+                        "title": link.get_text(strip=True),
+                        "url": self.absolute_url(link["href"]),
                         "info": f"Author: {author}",
                     }
                 )

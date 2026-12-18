@@ -6,25 +6,25 @@ from lncrawl.core import Chapter, LegacyCrawler, SearchResult, Volume
 
 logger = logging.getLogger(__name__)
 
-search_url = "https://www.banxia.cc/modules/article/search_t.php"
+search_url = "https://www.xbanxia.cc/modules/article/search_t.php"
 headers = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:131.0) Gecko/20100101 Firefox/131.0",
     "Content-Type": "application/x-www-form-urlencoded",
-    "Origin": "https://www.banxia.cc",
-    "Referer": "https://www.banxia.cc/",
+    "Origin": "https://www.xbanxia.cc",
+    "Referer": "https://www.xbanxia.cc/",
     "Cookie": "jieqiUserCharset=utf-8;",
 }
 
 
 class Xbanxia(LegacyCrawler):
-    base_url = ["https://www.xbanxia.com/", "https://www.banxia.cc/"]
+    base_url = ["https://www.xbanxia.cc/"]
     has_manga = False
     has_mtl = False
 
     def search_novel(self, query: str) -> List[SearchResult]:
         logger.debug(f"Searching {query} on Xbanxia")
 
-        # The search URL redirect to the closest match instead of a list of results
+        # The search URL may redirect to the closest match or return a list of results
         data = {"searchkey": f"{query}", "Submit": ""}
         soup = self.post_soup(
             search_url,
@@ -32,7 +32,22 @@ class Xbanxia(LegacyCrawler):
             headers,
         )
 
-        title = soup.select_one("div.book-describe h1").text
+        h1 = soup.select_one("div.book-describe h1")
+        if not h1:
+            results: List[SearchResult] = []
+            for item in soup.select("div.pop-books2 ul li.pop-book2, div.book-list ul li"):
+                a = item.select_one("a[href*='/books/']")
+                if not a:
+                    continue
+                results.append(
+                    SearchResult(
+                        title=a.get_text(strip=True),
+                        url=self.absolute_url(a["href"]),
+                    )
+                )
+            return results
+
+        title = h1.get_text(strip=True)
         if not title:
             return []
 

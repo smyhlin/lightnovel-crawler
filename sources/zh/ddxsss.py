@@ -10,10 +10,10 @@ logger = logging.getLogger(__name__)
 
 class DdxSss(LegacyCrawler):
     base_url = [
-        "https://www.ddxss.cc/",
         "https://www.ddtxt8.cc/",
     ]
     request_rate_limit = 20
+    can_search = False
 
     def initialize(self):
 
@@ -41,25 +41,8 @@ class DdxSss(LegacyCrawler):
         ]
 
     def search_novel(self, query):
-        data = self.get_json(
-            f"{self.scraper.origin}user/search.html?q={query}",
-            # if this cookie "expires" it might return INT results again -> maybe remove search functionality
-            cookies={"hm": "7c2cee175bfbf597f805ebc48957806e"},
-        )
-        if isinstance(data, int):
-            logger.info("Failed to get any results, likely auth failure")
-            return []
-
-        results = []
-        for book in data:
-            results.append(
-                SearchResult(
-                    title=book["articlename"],
-                    url=self.absolute_url(book["url_list"]),
-                    info=f"Author: {book['author']} | Synopsis: {book['intro']}",
-                )
-            )
-        return results
+        # /user/search.html returns 404 on ddtxt8.cc and ddxss.cc times out; keep URL-only.
+        return []
 
     def read_novel_info(self):
         logger.debug("Visiting %s", self.novel_url)

@@ -1,19 +1,17 @@
 # -*- coding: utf-8 -*-
 import logging
+import urllib.parse
 
 from lncrawl.core import Chapter, LegacyCrawler, Volume
 
 logger = logging.getLogger(__name__)
-search_url = "https://ixdzs8.tw/bsearch?q=%s"
 
 
 class IxdzsCrawler(LegacyCrawler):
     base_url = [
+        "https://ixdzs8.com/",
         "https://ixdzs8.tw/",
-        "https://ixdzs8.com/",  # new
-        "https://tw.m.ixdzs.com/",
-        "https://www.aixdzs.com",
-    ]  # legacy / redirect domains
+    ]  # aixdzs.com -> ixdzs8.com; tw.m.ixdzs.com -> ixdzs8.tw
 
     def initialize(self) -> None:
         self.cleaner.bad_css.add("p.abg")  # advertisement
@@ -31,8 +29,9 @@ class IxdzsCrawler(LegacyCrawler):
         return url
 
     def search_novel(self, query):
-        query = query.lower().replace(" ", "+")
-        soup = self.get_soup(search_url % query)
+        origin = (self.scraper.origin or "https://ixdzs8.com").rstrip("/")
+        encoded = urllib.parse.quote_plus(query.strip())
+        soup = self.get_soup(f"{origin}/bsearch?q={encoded}")
         results = []
 
         for data in soup.select("main > div.panel > ul.u-list > li.burl"):
