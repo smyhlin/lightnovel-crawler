@@ -21,6 +21,18 @@ class CrawlerTemplate(Crawler):
 class SoupTemplate(CrawlerTemplate):
     """General template for all soup-based crawlers"""
 
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if (
+            "can_search" not in cls.__dict__
+            and (
+                "build_search_url" in cls.__dict__
+                or "select_search_items" in cls.__dict__
+                or bool(cls.__dict__.get("search_item_list_selector"))
+            )
+        ):
+            cls.can_search = True
+
     search_item_list_selector = ""
     search_item_title_selector = ""
     search_item_url_selector = ""
