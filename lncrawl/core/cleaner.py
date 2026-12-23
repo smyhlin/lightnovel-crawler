@@ -1,20 +1,26 @@
 import re
-import sys
 from typing import Any, Dict, List, Set, TypeVar, Union
 import unicodedata
 
 from bs4 import Comment, Tag
+from bs4.element import NavigableString
 from scraper import PageSoup
 
 T = TypeVar("T")
 
-# Search initializes several adapters in one process. Scan Unicode once, not
-# once per result provider. Cc already includes the ASCII and C1 controls.
-_NONPRINTABLE = {
-    code: None
-    for code in range(sys.maxunicode + 1)
-    if unicodedata.category(chr(code)) in {"Cf", "Cc"}
-}
+_SIMPLE_CLASS = re.compile(r"\.[a-zA-Z_][a-zA-Z0-9_-]*")
+
+
+def _bad_selector(selectors: Set[str]) -> str:
+    # Most paragraphs have no class. Check that once, not once per ad class.
+    # Leave site-specific combinators and other CSS to SoupSieve unchanged.
+    classes = []
+    other = []
+    for selector in selectors:
+        (classes if _SIMPLE_CLASS.fullmatch(selector) else other).append(selector)
+    if classes:
+        other.append("[class]:is(" + ",".join(classes) + ")")
+    return ",".join(other)
 
 
 # A site name in prose, a translator credit, or a generic link is not an ad.
@@ -41,9 +47,12 @@ _INLINE_SITE = re.compile(
 
 
 def _clean_reader_line(tag: Tag) -> None:
-    if tag.find("img"):
-        return
-    text = tag.get_text(strip=True)
+    if len(tag.contents) == 1 and type(tag.contents[0]) is NavigableString:
+        text = tag.contents[0].strip()
+    else:
+        if tag.find("img"):
+            return
+        text = tag.get_text(strip=True)
     if 0 < len(text) <= 180:
         key = unicodedata.normalize("NFKC", text).casefold()
         key = "".join(ch for ch in key if ch.isalnum())
@@ -218,7 +227,7 @@ class TextCleaner:
             return div
 
         if self.bad_css:
-            for bad in div.select(",".join(self.bad_css)):
+            for bad in div.select(_bad_selector(self.bad_css)):
                 bad.extract()
 
         if self.bad_tag_text_pairs:
@@ -248,7 +257,10 @@ class TextCleaner:
 
     def clean_text(self, text) -> str:
         text = str(text).strip()
-        text = text.translate(_NONPRINTABLE)
+        # Avoid building a translation table over every Unicode code point at import.
+        # Keep separators (including NBSP); only format and control codes are removed.
+        if not text.isprintable():
+            text = "".join(ch for ch in text if unicodedata.category(ch) not in {"Cf", "Cc"})
         if not hasattr(self, "_subs_"):
             self._subs_ = re.compile(
                 "|".join([f"({x})" for x in self.substitutions.keys()]),
@@ -265,6 +277,8 @@ class TextCleaner:
             tag.extract()
 
     def clean_attributes(self, tag: Tag):
+        if not tag.attrs:
+            return
         attrs = {}
         for name, value in tag.attrs.items():
             if name not in self.whitelist_attributes:
@@ -277,7 +291,8 @@ class TextCleaner:
 
     def tag_contains_bad_text(self, tag: Tag) -> bool:
         pattern = self.bad_tag_text_pairs.get(tag.name)
-        if not tag.text:
+        text = tag.text
+        if not text:
             return True
         if not pattern:
             return False
@@ -286,7 +301,7 @@ class TextCleaner:
         if not isinstance(pattern, re.Pattern):
             pattern = re.compile(pattern, re.M)
             self.bad_tag_text_pairs[tag.name] = pattern
-        return bool(pattern.search(tag.text))
+        return bool(pattern.search(text))
 
     def clean_image(self, tag: Tag):
         src = None
@@ -339,7 +354,10 @@ class TextCleaner:
 
             is_block = elem.name in self.p_block_tags
             is_plain = elem.name in self.plain_text_tags
-            content = " ".join(self.extract_paragraphs(elem))
+            if len(elem.contents) == 1 and type(elem.contents[0]) is NavigableString:
+                content = self.clean_text(elem.contents[0])
+            else:
+                content = " ".join(self.extract_paragraphs(elem))
 
             if is_block:
                 body.append(self.line_separator)

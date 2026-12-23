@@ -1,14 +1,28 @@
 from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from queue import Empty, SimpleQueue
 from threading import Event, Semaphore, Thread
-from typing import Any, Callable, Generator, Iterable, List, Optional, Set, TypeVar
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Generator,
+    Iterable,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    TypeVar,
+)
 
 from tqdm import tqdm
 
 from ..context import ctx
 
 T = TypeVar("T")
+R = TypeVar("R")
 
 _resolver = Semaphore(1)
 
@@ -218,6 +232,69 @@ class TaskManager:
                 kwargs=dict(futures=futures),
                 # daemon=True,
             ).start()
+            bar.close()
+
+    def resolve_bounded(
+        self,
+        items: Sequence[T],
+        submit: Callable[[T], Future[R]],
+        *,
+        desc: str,
+        unit: str,
+    ) -> Generator[Tuple[T, Optional[R], bool], None, None]:
+        """Yield (item, result, failed) while keeping only a small queue ahead of the workers."""
+        if not items:
+            return
+
+        pending: Dict[Future[R], T] = {}
+        finished: SimpleQueue[Future[R]] = SimpleQueue()
+        remaining = iter(items)
+        window = 2 * self.workers
+
+        def refill() -> None:
+            while len(pending) < window and not self.signal.is_set():
+                try:
+                    item = next(remaining)
+                except StopIteration:
+                    break
+                future = submit(item)
+                pending[future] = item
+                future.add_done_callback(finished.put)
+
+        bar = self.progress_bar(total=len(items), desc=desc, unit=unit)
+        try:
+            refill()
+            while pending and not self.signal.is_set():
+                # An external cancellation may arrive while all requests are blocked.
+                try:
+                    future = finished.get(timeout=0.25)
+                except Empty:
+                    continue
+                if self.signal.is_set():
+                    break
+                item = pending.pop(future)
+                failed = False
+                try:
+                    result = future.result()
+                except Exception as exc:
+                    bar.write(repr(exc))
+                    result = None
+                    failed = not future.cancelled()
+                try:
+                    yield item, result, failed
+                finally:
+                    bar.update()
+                refill()
+
+            # Cancellation stops reporting results, but completed errors still count.
+            for future, item in pending.items():
+                if future.done() and not future.cancelled() and future.exception() is not None:
+                    yield item, None, True
+        except KeyboardInterrupt:
+            self.signal.set()
+            raise
+        finally:
+            self.cancel_futures(pending)
             bar.close()
 
     def resolve_futures(

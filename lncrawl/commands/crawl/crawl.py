@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 import logging
 import os
 import re
@@ -293,40 +294,42 @@ def crawl(
 
             formats = prompt_format_selection()
 
-    def has_failed(future) -> bool:
-        return future.done() and not future.cancelled() and future.exception() is not None
-
     # A custom crawler pins all tasks to the same scraper session. For a
     # Workspace pool let prepare_crawler own each chapter session instead:
     # ScraperService assigns the next exit and keeps its pacing state.
     exits = ctx.scraper.exit_count() if is_workspace and not username else 1
+    taskman = crawler.taskman
     if exits > 1:
-        crawler.taskman.init_executor(min(len(chapters), exits, ctx.config.crawler.runner_concurrency))
+        taskman.init_executor(min(len(chapters), exits, ctx.config.crawler.runner_concurrency))
 
-    chapter_futures = {
-        crawler.taskman.submit_task(
+    chapter_downloads = taskman.resolve_bounded(
+        sorted(set(chapters)),
+        lambda chapter_id: taskman.submit_task(
             ctx.crawler.fetch_chapter,
             user_id,
             chapter_id,
             custom=None if exits > 1 else crawler,
             refresh=refresh,
-        ): chapter_id
-        for chapter_id in sorted(set(chapters))
-    }
-    chapter_image_ids = []
+            novel=novel,
+        ),
+        desc="Chapters",
+        unit=" c",
+    )
+    fetched_chapters: List[str] = []
+    failed_chapters: List[str] = []
     completed = 0
-    for chapter in crawler.taskman.resolve(chapter_futures, desc="Chapters", unit=" c"):
-        if not chapter:
-            continue
-        if is_workspace and chapter.is_done:
-            completed += 1
-            events.progress("chapters", completed, len(chapters))
-        chapter_image_ids += ctx.images.list_ids(chapter_id=chapter.id)
+    with closing(chapter_downloads):
+        for chapter_id, chapter, failed in chapter_downloads:
+            if failed:
+                failed_chapters.append(chapter_id)
+            if chapter:
+                fetched_chapters.append(chapter.id)
+                if is_workspace and chapter.is_done:
+                    completed += 1
+                    events.progress("chapters", completed, len(chapters))
 
-    failed_chapters = [
-        chapter_id for future, chapter_id in chapter_futures.items() if has_failed(future)
-    ]
     if failed_chapters:
+        failed_chapters.sort()
         print(f"[red]{len(failed_chapters)} chapter(s) failed to download[/red]")
         for chapter in ctx.chapters.get_many(failed_chapters[:10]):
             print(f"[red]- Chapter {chapter.serial}: {chapter.title}[/red]")
@@ -338,27 +341,28 @@ def crawl(
         events.send("error", code="chapter_failed")
         raise typer.Exit(1)
 
-    # download chapter images
-    if chapter_image_ids:
+    # Images are read after the chapter writes have committed, including saved
+    # images for chapters that were already available or came back empty.
+    image_ids = sorted(set(ctx.images.iter_ids_for_chapters(fetched_chapters)))
+    if image_ids:
         events.progress("images")
-    image_futures = {
-        crawler.taskman.submit_task(
-            ctx.crawler.fetch_image,
-            user_id,
-            image_id,
-            custom=crawler,
-            refresh=refresh,
-        ): image_id
-        for image_id in sorted(set(chapter_image_ids))
-    }
-    crawler.taskman.resolve_futures(
-        image_futures,
-        desc="Images",
-        unit=" img",
-    )
-    failed_images = [image_id for future, image_id in image_futures.items() if has_failed(future)]
-    if failed_images:
-        print(f"[red]{len(failed_images)} image(s) failed to download[/red]")
+        image_downloads = taskman.resolve_bounded(
+            image_ids,
+            lambda image_id: taskman.submit_task(
+                ctx.crawler.fetch_image,
+                user_id,
+                image_id,
+                custom=crawler,
+                refresh=refresh,
+                novel=novel,
+            ),
+            desc="Images",
+            unit=" img",
+        )
+        with closing(image_downloads):
+            failed_images = sum(failed for _, _, failed in image_downloads)
+        if failed_images:
+            print(f"[red]{failed_images} image(s) failed to download[/red]")
 
     # create artifacts
     events.progress("epub")

@@ -1,4 +1,4 @@
-from typing import Dict, List, Optional
+from typing import Dict, Iterator, List, Optional, Sequence
 
 import sqlmodel as sq
 
@@ -42,6 +42,17 @@ class ChapterImageService:
             items = sess.exec(stmt).all()
             return list(items)
 
+    def iter_ids_for_chapters(self, chapter_ids: Sequence[str]) -> Iterator[str]:
+        """Read only image IDs in batches below SQLite's legacy parameter limit."""
+        if not chapter_ids:
+            return
+        batch_size = 500
+        with ctx.db.session() as sess:
+            for offset in range(0, len(chapter_ids), batch_size):
+                batch = chapter_ids[offset : offset + batch_size]
+                stmt = sq.select(ChapterImage.id).where(sq.col(ChapterImage.chapter_id).in_(batch))
+                yield from sess.exec(stmt)
+
     def get(self, image_id: str) -> ChapterImage:
         with ctx.db.session() as sess:
             image = sess.get(ChapterImage, image_id)
@@ -74,10 +85,10 @@ class ChapterImageService:
                 ).all()
             }
 
-            wk = set(images.keys())
-            ek = set(existing.keys())
-            to_insert = wk - ek
-            to_delete = ek - wk
+            to_insert = images.keys() - existing.keys()
+            to_delete = existing.keys() - images.keys()
+            if not to_insert and not to_delete:
+                return
 
             if to_insert:
                 crawler_version = chapter.extra.get("crawler_version")
@@ -90,7 +101,7 @@ class ChapterImageService:
                             chapter_id=chapter.id,
                             novel_id=chapter.novel_id,
                             extra=dict(crawler_version=crawler_version),
-                        ).model_dump()
+                        ).model_dump(exclude={"image_file", "is_available"})
                         for id in to_insert
                     ],
                 )

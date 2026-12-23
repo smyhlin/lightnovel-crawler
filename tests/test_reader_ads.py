@@ -26,6 +26,20 @@ def test_strip_reader_ads_keeps_prose_and_credits():
     assert "“Visit me tomorrow,” she said." in html and "illustration.jpg" in html
 
 
+def test_custom_css_and_unicode_controls_preserve_prose():
+    cleaner = TextCleaner(strip_reader_ads=True)
+    cleaner.bad_css.update({".unit-promo", "aside > p:first-child"})
+    page = PageSoup.create(
+        '<article><p class="normal unit-promo">Ad</p><aside><p>Ad</p></aside>'
+        '<a href="https://patreon.com/offer">Ad</a>'
+        "<p>Лі\u200bто\x85\u00a0&amp; 秋\U000e0001.</p>"
+        "<p>Visit <b>NovelBuddy.me</b> for more chapters!</p>"
+        "<p>Після <i>грози</i>.</p></article>"
+    )
+    html = cleaner.extract_contents(page.select_one("article"))
+    assert html == "<p>Літо\u00a0& 秋.</p><p>Після <i>грози</i>.</p>"
+
+
 def test_other_adapters_keep_their_existing_text_policy():
     page = PageSoup.create("<article><p>NovelFull.com</p></article>")
     assert TextCleaner().extract_contents(page.select_one("article")) == "<p>NovelFull.com</p>"

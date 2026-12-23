@@ -1,6 +1,5 @@
 from contextlib import contextmanager
 from difflib import SequenceMatcher
-import gc
 import logging
 import re
 from threading import Event
@@ -84,8 +83,6 @@ class CrawlerService:
             crawler.scraper.signal = prev_signal
             if custom_crawler is None:
                 crawler.close()
-                del crawler
-            gc.collect()
 
     def fetch_novel(
         self,
@@ -188,9 +185,14 @@ class CrawlerService:
         signal: Optional[Event] = None,
         custom: Optional[Crawler] = None,
         refresh: bool = False,
+        *,
+        novel: Optional[Novel] = None,
     ) -> Chapter:
         chapter = ctx.chapters.get(chapter_id)
-        novel = ctx.novels.get(chapter.novel_id)
+        # Workspace only reads the crawl's novel. Desktop language detection
+        # can update it, so each desktop worker still gets its own instance.
+        if not is_workspace or novel is None or novel.id != chapter.novel_id:
+            novel = ctx.novels.get(chapter.novel_id)
         try:
             url = HttpUrl(chapter.url)
         except Exception:
@@ -295,9 +297,12 @@ class CrawlerService:
         signal: Optional[Event] = None,
         custom: Optional[Crawler] = None,
         refresh: bool = False,
+        *,
+        novel: Optional[Novel] = None,
     ) -> ChapterImage:
         image = ctx.images.get(image_id)
-        novel = ctx.novels.get(image.novel_id)
+        if novel is None or novel.id != image.novel_id:
+            novel = ctx.novels.get(image.novel_id)
         try:
             url = HttpUrl(image.url)
         except Exception:

@@ -1,3 +1,4 @@
+from html import escape
 import logging
 from pathlib import Path
 import re
@@ -6,6 +7,7 @@ from threading import Event
 from typing import Optional
 
 from ebooklib import epub  # type: ignore
+from ebooklib.utils import get_pages  # type: ignore
 
 from ...assets.epub import epub_chapter_xhtml, epub_cover_xhtml, epub_style_css
 from ...context import ctx
@@ -98,38 +100,64 @@ def build_volume(volume: Volume) -> epub.EpubHtml:
     return item
 
 
-def build_chapter(chapter: Chapter, language: Optional[LanguageCode]) -> epub.EpubHtml:
-    text: str = ""
-    if language:
-        translated = ctx.chapters.get_chapter_translation(chapter, language)
-        if translated and translated.is_available:
-            text = ctx.files.load_text(translated.content_file)
-    elif chapter.is_available:
-        text = ctx.files.load_text(chapter.content_file)
-    if not text:
-        text = "<p><em>No content available</em></p>"
+class _ChapterItem(epub.EpubHtml):
+    def __init__(self, chapter: Chapter, content_file: Optional[str], signal: Event) -> None:
+        super().__init__(file_name=f"chapter_{chapter.serial:05}.xhtml", title=chapter.title)
+        self._serial = chapter.serial
+        self._content_file = content_file
+        self._signal = signal
+        self._page_markers = b"<div></div>"
+        self.add_link(href=STYLE_FILE_NAME, rel="stylesheet", type="text/css")
 
-    content = RE_WHITESPACE.sub(
-        "",
-        f"""
-    <div id="chapter">
-        <h4 style="opacity: 0.75" aria-hidden="true">#{chapter.serial}</h4>
-        <h1>{chapter.title}</h1>
-        {text}
-    </div>
-    """,
-    )
-    item = epub.EpubHtml(
-        file_name=f"chapter_{chapter.serial:05}.xhtml",
-        title=chapter.title,
-        content=content,
-    )
-    item.add_link(
-        href=STYLE_FILE_NAME,
-        rel="stylesheet",
-        type="text/css",
-    )
-    return item
+    def get_content(self, default=None) -> bytes:
+        if self._signal.is_set():
+            raise AbortedException()
+        self.content = self._load_body()
+        try:
+            document = super().get_content(default)
+            if b"epub:type=" in document:
+                # EbookLib builds nav after the chapters. Its page-list scan
+                # only needs the markers, so don't keep or reload the full body.
+                markers = "".join(
+                    f'<span epub:type="pagebreak" id="{escape(page_id)}" '
+                    f'aria-label="{escape(label)}"></span>'
+                    for _, page_id, label in get_pages(self)
+                )
+                if markers:
+                    self._page_markers = markers.encode("utf-8")
+            return document
+        finally:
+            self.content = b""
+
+    def get_body_content(self) -> bytes:
+        return super().get_body_content() if self.content else self._page_markers
+
+    def _load_body(self) -> str:
+        text = ctx.files.load_text(self._content_file) if self._content_file else ""
+        if not text:
+            text = "<p><em>No content available</em></p>"
+        return RE_WHITESPACE.sub(
+            "",
+            f"""
+        <div id="chapter">
+            <h4 style="opacity: 0.75" aria-hidden="true">#{self._serial}</h4>
+            <h1>{self.title}</h1>
+            {text}
+        </div>
+        """,
+        )
+
+
+class _ImageItem(epub.EpubImage):
+    def __init__(self, image_id: str, image_file: str, signal: Event) -> None:
+        super().__init__(file_name=f"images/{image_id}.jpg", media_type="image/jpeg")
+        self._image_file = image_file
+        self._signal = signal
+
+    def get_content(self, default=None) -> bytes:
+        if self._signal.is_set():
+            raise AbortedException()
+        return ctx.files.load(self._image_file)
 
 
 def make_epub(working_dir: Path, artifact: Artifact, signal=Event(), **kwargs) -> None:
@@ -218,10 +246,19 @@ def make_epub(working_dir: Path, artifact: Artifact, signal=Event(), **kwargs) -
 
         volume_contents = []
         for chapter in ctx.chapters.list(volume_id=volume.id, language=language):
+            if signal.is_set():
+                raise AbortedException()
             if not chapter.is_available:
                 continue
-            chapter_item = build_chapter(chapter, language)
-            volume_contents.append(chapter_item)
+
+            if language:
+                translated = ctx.chapters.get_chapter_translation(chapter, language)
+                content_file = (
+                    translated.content_file if translated and translated.is_available else None
+                )
+            else:
+                content_file = chapter.content_file
+            volume_contents.append(_ChapterItem(chapter, content_file, signal))
 
         if not volume_contents:
             continue
@@ -246,17 +283,23 @@ def make_epub(working_dir: Path, artifact: Artifact, signal=Event(), **kwargs) -
     if signal.is_set():
         raise AbortedException()
     for image in ctx.images.list(novel_id=artifact.novel_id):
+        if signal.is_set():
+            raise AbortedException()
         if not image.is_available:
             continue
-        image_item = epub.EpubImage(
-            file_name=f"images/{image.id}.jpg",
-            media_type="image/jpeg",
-            content=ctx.files.load(image.image_file),
-        )
-        book.add_item(image_item)
+        book.add_item(_ImageItem(image.id, image.image_file, signal))
 
-    # save file
-    epub.write_epub(str(tmp_file), book, {})
+    # Loads now happen inside the writer, which only closes its ZIP on success.
+    writer = epub.EpubWriter(str(tmp_file), book)
+    writer.process()
+    try:
+        writer.write()
+    finally:
+        archive = getattr(writer, "out", None)
+        if archive is not None:
+            archive.close()
+    if signal.is_set():
+        raise AbortedException()
     out_file.parent.mkdir(parents=True, exist_ok=True)
     out_file.unlink(True)
     shutil.move(str(tmp_file), str(out_file))
