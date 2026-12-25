@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.14.0-ranobe.2] - 2026-12-25
+
+### Changed
+
+- **Streaming EPUB binding (`lncrawl/services/binder/epub.py`):** Stream chapters directly into the EPUB container instead of materializing full in-memory buffers, cutting peak RAM usage on multi-thousand-chapter novels.
+- **Batched image reads & task manager (`lncrawl/services/images.py`, `lncrawl/core/taskman.py`):** Batch image reads during EPUB assembly and remove redundant per-chapter `gc.collect()` pauses in `lncrawl/commands/crawl/crawl.py` and `lncrawl/services/crawler.py`.
+- **Faster HTML cleaner (`lncrawl/core/cleaner.py`):** Optimize DOM cleanup passes for chapter content extraction.
+
+### Added
+
+- **Regression tests:** Added comprehensive unit coverage for streaming EPUB binding (`tests/test_epub.py`), chapter crawling (`tests/test_crawl_chapters.py`), and reader ad filtering (`tests/test_reader_ads.py`).
+
 ## [4.14.0-ranobe.1] - 2026-12-18
 
 ### Added

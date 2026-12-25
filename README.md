@@ -4,7 +4,7 @@
 
 # Ranobe Crawler
 
-**Curated light novel, web novel, and ranobe crawler for [Ranobe Workspace](https://github.com/smyhlin/lightnovel-crawler).**<br>
+**Curated light novel, web novel, and ranobe crawler for [Ranobe Workspace](https://github.com/smyhlin/ranobe-workspace).**<br>
 Headless one-job EPUB engine with cleaned, verified multi-language text-fiction sources.
 
 [![Release](https://img.shields.io/github/v/release/smyhlin/lightnovel-crawler?include_prereleases&label=release&color=4f46e5)](https://github.com/smyhlin/lightnovel-crawler/releases)
@@ -99,6 +99,8 @@ See [`SOURCES.md`](SOURCES.md) for the full upstream-generated table (run `pytho
   Repaired `xbanxia.cc`, `piaotia.com`/`ptwxz.com` (`gb18030`, no global header mutation), `ixdzs8.com`/`ixdzs8.tw`, and `ddtxt8.cc`. Added `quanben.io`, `uukanshu.cc`, `czbooks.net`, and `twkan.cc`. Deleted 4 dead files (`daocaorenshuwu`, `uukanshu`, `uukanshu_sj`, `xnunu`) and pruned dead/parked mirrors.
 - **Korean (`ko`) Support:**
   Added `sources/ko/navernovel.py` for `novel.naver.com` (`best` and `challenge` listings).
+- **Streaming EPUB Binding & Cleaner Performance (`v4.14.0-ranobe.2`):**
+  Streamed EPUB chapter binding (`lncrawl/services/binder/epub.py`), batched image reads, removal of per-chapter `gc.collect()` stalls, and an optimized HTML cleaner (`lncrawl/core/cleaner.py`) backed by new unit tests (`tests/test_epub.py`, `tests/test_crawl_chapters.py`, `tests/test_reader_ads.py`).
 - **Ranobe Workspace Engine Features:**
   Combined chapter intervals into a single EPUB with a 20,000-chapter ceiling, Ukrainian sources (`baka.in.ua`, `zenko.online`, `smakolykytl.site`), multi-proxy session distribution, and metadata-preserving `novelbuddy` search.
 
