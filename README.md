@@ -8,7 +8,7 @@
 Headless one-job EPUB engine with cleaned, verified multi-language text-fiction sources.
 
 [![Release](https://img.shields.io/github/v/release/smyhlin/lightnovel-crawler?include_prereleases&label=release&color=4f46e5)](https://github.com/smyhlin/lightnovel-crawler/releases)
-[![Sources](https://img.shields.io/badge/sources-489%20total%20%7C%20155%20searchable-059669)](#source-catalog)
+[![Sources](https://img.shields.io/badge/sources-catalog-059669)](#source-catalog)
 [![Python](https://img.shields.io/badge/python-3.14%20(container)-3776ab?logo=python&logoColor=white)](Dockerfile.workspace)
 [![License](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 
@@ -27,7 +27,7 @@ This fork of [`lncrawl/lightnovel-crawler`](https://github.com/lncrawl/lightnove
 
 ## Headless Worker (Docker)
 
-Use `Dockerfile.workspace` from the root of this repository (not the upstream server image, PyPI package, or desktop installer):
+Use `Dockerfile.workspace` from the root of the [v4.14.0-ranobe.3 checkout](https://github.com/smyhlin/lightnovel-crawler/tree/v4.14.0-ranobe.3). The regular Python distributions retain upstream version `4.14.0`; they do not replace the headless image. Verify downloaded artifacts against `SHA256SUMS` from the same release.
 
 ```bash
 docker build -f Dockerfile.workspace -t ranobe-lncrawl .
@@ -52,6 +52,8 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$job:/data" ranobe-lncrawl \
 ```
 
 - `--first N` and `--last N` are also supported.
+- Headless EPUB output defaults to **256 MiB**. Pass `-e WORKSPACE_LN_MAX_OUTPUT_BYTES=134217728` to `docker run` to lower it to 128 MiB. A stricter inherited file limit still applies. Enabling `WORKSPACE_LN_EVENTS` does not change this budget.
+- Treat `file_size_limit` as a failed job and retry with a smaller chapter range. `source_blocked` identifies a blocked request, not a missing chapter. Do not publish partial files.
 - Output EPUBs are written to `/data/novels/<id>/artifacts/`. Keep the EPUB and remove the temporary job directory afterwards.
 - The container ships `/opt/lncrawl/.venv/bin/python` (Python 3.14) on `PATH` and `/opt/lncrawl/sources/_index.json` with **no fixed entrypoint**, **no remote code sync**, and **no interactive prompts, web UI, accounts, mail, translation service, or language server**.
 - Per-job storage is isolated to process-local SQLite scratch space via `LNCRAWL_DATA_PATH` and `LNCRAWL_CONFIG`.
@@ -63,7 +65,7 @@ For Docker Compose, set `build.context` to this checkout and `build.dockerfile` 
 
 ## Source Catalog
 
-Current live catalog verified against WorkPc egress (**489 total / 155 searchable** across 14 language groups):
+The table below is a historical snapshot of source coverage, not a live availability guarantee. The bundled index predates several source removals. On this tag, `dev check-sources` loads 429 crawlers but reports 36 stale index entries and 19 unindexed crawlers. The command checks local imports, not network reachability.
 
 | Language | Total | Searchable | Highlights |
 | --- | ---: | ---: | --- |
@@ -99,6 +101,8 @@ See [`SOURCES.md`](SOURCES.md) for the full upstream-generated table (run `pytho
   Repaired `xbanxia.cc`, `piaotia.com`/`ptwxz.com` (`gb18030`, no global header mutation), `ixdzs8.com`/`ixdzs8.tw`, and `ddtxt8.cc`. Added `quanben.io`, `uukanshu.cc`, `czbooks.net`, and `twkan.cc`. Deleted 4 dead files (`daocaorenshuwu`, `uukanshu`, `uukanshu_sj`, `xnunu`) and pruned dead/parked mirrors.
 - **Korean (`ko`) Support:**
   Added `sources/ko/navernovel.py` for `novel.naver.com` (`best` and `challenge` listings).
+- **Reliable chapter selection and exports (`v4.14.0-ranobe.3`):**
+  Preserve reading order and illustrations, reject empty chapters, stop on terminal failures and avoid scanning unrelated volumes during sparse EPUB exports. See the [changelog](CHANGELOG.md) for the output limit and compatibility notes.
 - **Streaming EPUB Binding & Cleaner Performance (`v4.14.0-ranobe.2`):**
   Streamed EPUB chapter binding (`lncrawl/services/binder/epub.py`), batched image reads, removal of per-chapter `gc.collect()` stalls, and an optimized HTML cleaner (`lncrawl/core/cleaner.py`) backed by new unit tests (`tests/test_epub.py`, `tests/test_crawl_chapters.py`, `tests/test_reader_ads.py`).
 - **Ranobe Workspace Engine Features:**

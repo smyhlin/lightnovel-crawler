@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.14.0-ranobe.3] - 2026-12-26
+
+### Fixed
+
+- Stop all-or-nothing crawls on the first terminal failure, preserve `source_blocked` through cancellation and drain active workers before cleanup (#1).
+- Keep illustration-only paragraphs, select usable lazy image URLs deterministically and reject chapters with no visible content (#2, #7).
+- Restore reading order before numbering chapters and reject incomplete, duplicate or malformed pagination (#4, #6).
+- Apply the same 256 MiB headless EPUB ceiling with or without the events pipe. Oversized writes report `file_size_limit` instead of publishing an incomplete book (#8).
+
+### Performance
+
+- Bind selected chapters without probing unrelated files, bound out-of-order TOC work and avoid redundant parsing and image lookups for plain prose (#3, #4, #5).
+
+### Packaging
+
+- The fork tag is `v4.14.0-ranobe.3`; the wheel and source distribution retain upstream version `4.14.0`. Verify both downloads with `sha256sum -c SHA256SUMS`. Build the headless image from the tagged checkout using `Dockerfile.workspace`.
+
 ## [4.14.0-ranobe.2] - 2026-12-25
 
 ### Changed
