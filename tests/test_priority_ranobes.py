@@ -179,3 +179,194 @@ def test_reader_preserves_prose_and_illustrations_while_removing_ranobes_ads(cra
         "[Ad]",
     ):
         assert removed not in body
+
+
+def test_reader_preserves_image_only_paragraphs_and_picks_lazy_urls(crawler):
+    chapter = Chapter(id=1, title="Chapter 1", url=f"{_NET}/the-story-42/12.html")
+    page = PageSoup.create(
+        """
+        <div id="arrticle">
+          <p>She had already put the advertisement away.</p>
+          <p><img src="/map.jpg" class="illust" onclick="alert(1)"></p>
+          <p><a href="/art"><img data-src="/art.jpg" src="/placeholder.gif" data-extra="drop"></a></p>
+          <img data-src="/bare-art.jpg" src="/placeholder.gif" class="lazy" onerror="bad()">
+          <p>   \n\t  <img src="/spaced.jpg">  </p>
+          <p>   </p>
+          <p><img data-src="   " src="javascript:alert(1)"></p>
+          <p><img data-src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" src="/fallback.jpg"></p>
+          <div id="adfox_893"><p><img src="/ad-banner.jpg"></p></div>
+          <p class="free-support"><img src="/sponsor.jpg"></p>
+          <p data-ad-slot="321"><img src="/slot-ad.jpg"></p>
+          <p>[Ad]</p>
+        </div>
+        """
+    )
+    with patch.object(crawler.scraper, "get_soup", return_value=page):
+        crawler.download_chapter(chapter)
+
+    body = chapter.body
+    assert "She had already put the advertisement away." in body
+    assert f'<p><img src="{_NET}/map.jpg"/></p>' in body
+    assert f'<p><img src="{_NET}/art.jpg"/></p>' in body
+    assert f'<p><img src="{_NET}/bare-art.jpg"/></p>' in body
+    assert f'<p><img src="{_NET}/spaced.jpg"/></p>' in body
+    assert f'<p><img src="{_NET}/fallback.jpg"/></p>' in body
+    for forbidden in (
+        "placeholder.gif",
+        "ad-banner.jpg",
+        "sponsor.jpg",
+        "slot-ad.jpg",
+        "[Ad]",
+        "javascript:",
+        "data:image",
+        "onclick",
+        "onerror",
+        "data-extra",
+        "data-src",
+        "class=",
+    ):
+        assert forbidden not in body
+
+
+def test_cleaner_allows_source_specific_image_attribute_override(crawler):
+    crawler.cleaner.image_src_attributes = ["data-hd-src", "data-src", "src"]
+    soup = PageSoup.create(
+        '<div><p><img data-hd-src="/hd.jpg" data-src="/med.jpg" src="/low.jpg"></p></div>'
+    )
+    body = crawler.cleaner.extract_contents(soup.select_one("div"))
+    assert body == '<p><img src="/hd.jpg"/></p>'
+
+    # Legacy set overrides still prefer lazy attributes over src deterministically.
+    crawler.cleaner.image_src_attributes = {"data-original", "src"}
+    soup2 = PageSoup.create(
+        '<div><p><img data-original="/orig.jpg" src="/placeholder.gif"></p></div>'
+    )
+    body2 = crawler.cleaner.extract_contents(soup2.select_one("div"))
+    assert body2 == '<p><img src="/orig.jpg"/></p>'
+
+
+def test_lazy_image_ids_links_and_epub_entries_are_stable_across_hash_seeds(tmp_path):
+    import json
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[1]
+    driver = """
+import io, json, sys, zipfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from PIL import Image
+
+from lncrawl.context import ctx
+from lncrawl.core import Chapter as CoreChapter, PageSoup
+from lncrawl.dao import Chapter, ChapterImage, Novel, Volume
+from lncrawl.services.binder.epub import make_epub
+from sources.en.r.ranobes import RanobeLibCrawler
+
+out_dir = Path(sys.argv[1])
+crawler = RanobeLibCrawler(origin="https://ranobes.net/")
+crawler.initialize()
+try:
+    ch = CoreChapter(id=1, title="Chapter 1", url="https://ranobes.net/the-story-42/12.html")
+    page = PageSoup.create(
+        '<div id="arrticle">'
+        '<p><img src="/map.jpg"></p>'
+        '<p><a href="/art"><img data-src="/art.jpg" src="/placeholder.gif"></a></p>'
+        '<img data-src="/bare.jpg" src="/placeholder.gif">'
+        '<p>[Ad]</p>'
+        '</div>'
+    )
+    with patch.object(crawler.scraper, "get_soup", return_value=page):
+        crawler.download_chapter(ch)
+    crawler.format_chapter(ch)
+
+    novel = Novel(id="n1", domain="ranobes.net", url="https://ranobes.net/novels/42-s.html", title="Story")
+    vol = Volume(id="v1", novel_id="n1", serial=1, title="Volume 1")
+    db_ch = Chapter(id="c1", novel_id="n1", volume_id="v1", serial=1, url=ch.url, title=ch.title, is_done=True)
+
+    # Save chapter body and synthetic JPEG images for EPUB binding
+    root = out_dir / "files"
+    (root / db_ch.content_file).parent.mkdir(parents=True, exist_ok=True)
+    (root / db_ch.content_file).write_text(ch.body, encoding="utf-8")
+
+    img_buf = io.BytesIO()
+    Image.new("RGB", (4, 4), color=(10, 20, 30)).save(img_buf, format="JPEG")
+    jpeg_bytes = img_buf.getvalue()
+
+    db_images = []
+    for img_id, img_url in sorted(ch.images.items()):
+        img_row = ChapterImage(id=img_id, novel_id="n1", chapter_id="c1", url=img_url, is_done=True)
+        img_path = root / img_row.image_file
+        img_path.parent.mkdir(parents=True, exist_ok=True)
+        img_path.write_bytes(jpeg_bytes)
+        db_images.append(img_row)
+
+    from lncrawl.dao import Artifact
+
+    work_dir = out_dir / "work"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    artifact = Artifact(novel_id=novel.id, file_name="book.epub", format="epub")
+    epub_out = root / artifact.output_file
+    with (
+        patch.object(ctx, "files", SimpleNamespace(
+            resolve=lambda p: root / p,
+            exists=lambda p: (root / p).is_file(),
+            load=lambda p: (root / p).read_bytes(),
+            load_text=lambda p: (root / p).read_text(encoding="utf-8"),
+        )),
+        patch.object(ctx, "novels", SimpleNamespace(get=lambda *a, **k: novel)),
+        patch.object(ctx, "volumes", SimpleNamespace(list=lambda *a, **k: [vol])),
+        patch.object(ctx, "chapters", SimpleNamespace(list=lambda *a, **k: [db_ch])),
+        patch.object(ctx, "images", SimpleNamespace(list=lambda *a, **k: db_images)),
+    ):
+        make_epub(work_dir, artifact)
+
+    with zipfile.ZipFile(epub_out, "r") as zf:
+        entries = sorted(zf.namelist())
+        chap_xhtml = zf.read("EPUB/chapter_00001.xhtml").decode("utf-8")
+
+    print(json.dumps({
+        "body": ch.body,
+        "images": ch.images,
+        "entries": entries,
+        "chap_xhtml": chap_xhtml,
+    }, sort_keys=True))
+finally:
+    crawler.close()
+"""
+    script = tmp_path / "hashseed_check.py"
+    script.write_text(driver, encoding="utf-8")
+
+    results = []
+    for seed in ("1", "42", "1337", "999999"):
+        seed_dir = tmp_path / f"seed_{seed}"
+        seed_dir.mkdir()
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str(repo_root)
+        env["PYTHONHASHSEED"] = seed
+        proc = subprocess.run(
+            [sys.executable, str(script), str(seed_dir)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert proc.returncode == 0, f"seed={seed}: {proc.stderr}"
+        results.append(json.loads(proc.stdout))
+
+    first = results[0]
+    assert set(first["images"].values()) == {
+        f"{_NET}/map.jpg",
+        f"{_NET}/art.jpg",
+        f"{_NET}/bare.jpg",
+    }
+    for img_id in first["images"]:
+        assert f"EPUB/images/{img_id}.jpg" in first["entries"]
+        assert f'src="images/{img_id}.jpg"' in first["chap_xhtml"]
+    assert "placeholder" not in first["body"]
+    for other in results[1:]:
+        assert other == first

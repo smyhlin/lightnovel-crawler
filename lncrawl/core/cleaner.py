@@ -1,6 +1,7 @@
 import re
-from typing import Any, Dict, List, Set, TypeVar, Union
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, TypeVar, Union
 import unicodedata
+from urllib.parse import urlsplit
 
 from bs4 import Comment, Tag
 from bs4.element import NavigableString
@@ -201,11 +202,11 @@ class TextCleaner:
             "font-style",
             "font-weight",
         }
-        self.image_src_attributes: Set[str] = {
+        self.image_src_attributes: Union[List[str], Sequence[str], Set[str]] = [
             "data-lazy-src",
             "data-src",
             "src",
-        }
+        ]
 
     def extract_contents(self, tag: Union[Tag, PageSoup, None]) -> str:
         if isinstance(tag, PageSoup):
@@ -291,11 +292,13 @@ class TextCleaner:
 
     def tag_contains_bad_text(self, tag: Tag) -> bool:
         pattern = self.bad_tag_text_pairs.get(tag.name)
-        text = tag.text
-        if not text:
-            return True
         if not pattern:
             return False
+        text = tag.text
+        if not text or not text.strip():
+            if tag.find(self.unchanged_tags):
+                return False
+            return True
         if isinstance(pattern, list):
             pattern = "|".join([f"({x})" for x in pattern if x])
         if not isinstance(pattern, re.Pattern):
@@ -303,10 +306,38 @@ class TextCleaner:
             self.bad_tag_text_pairs[tag.name] = pattern
         return bool(pattern.search(text))
 
+    @staticmethod
+    def _ordered_image_src_attributes(attrs: Iterable[str]) -> List[str]:
+        if isinstance(attrs, (list, tuple)):
+            return list(attrs)
+        preferred = ("data-lazy-src", "data-src")
+        attr_set = set(attrs)
+        ordered = [name for name in preferred if name in attr_set]
+        ordered.extend(sorted(name for name in attr_set if name not in preferred and name != "src"))
+        if "src" in attr_set:
+            ordered.append("src")
+        return ordered
+
+    @staticmethod
+    def _valid_image_src(value: Any) -> Optional[str]:
+        if isinstance(value, list):
+            value = " ".join(str(item) for item in value if item)
+        if not isinstance(value, str):
+            return None
+        src = value.strip()
+        if not src or src.startswith("#"):
+            return None
+        parsed = urlsplit(src)
+        if parsed.scheme and parsed.scheme.lower() not in ("http", "https"):
+            return None
+        if src.startswith("//") and not parsed.netloc:
+            return None
+        return src
+
     def clean_image(self, tag: Tag):
         src = None
-        for name in self.image_src_attributes:
-            src = tag.get(name)
+        for name in self._ordered_image_src_attributes(self.image_src_attributes):
+            src = self._valid_image_src(tag.get(name))
             if src:
                 break
         if not src:
