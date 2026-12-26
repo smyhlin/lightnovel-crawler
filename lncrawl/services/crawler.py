@@ -244,8 +244,15 @@ class CrawlerService:
                     sess.merge(novel)
                     sess.commit()
 
-            # save chapter images
-            ctx.images.sync(chapter, model.images)
+            # save chapter images (skip empty reconciliation only for guaranteed-new disposable spool rows)
+            is_new_spool_record = (
+                is_workspace
+                and getattr(ctx.db, "is_disposable_spool", False)
+                and not refresh
+                and not chapter.is_done
+            )
+            if model.images or not is_new_spool_record:
+                ctx.images.sync(chapter, model.images)
 
             # set extras
             extra = dict(**chapter.extra)

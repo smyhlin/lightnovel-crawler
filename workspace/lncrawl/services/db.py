@@ -10,6 +10,8 @@ from lncrawl.dao import Chapter, ChapterImage, Novel, Volume
 
 
 class DB:
+    is_disposable_spool: bool = True
+
     def __init__(self) -> None:
         APP_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
         # A file, not SQLite :memory:, so concurrent download sessions share the same spool.

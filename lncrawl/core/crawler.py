@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _AMBIGUOUS_CONTENT_RE = re.compile(r"<!--|<script\b|<style\b", re.IGNORECASE)
-_IMG_TAG_RE = re.compile(r"<img\b", re.IGNORECASE)
+_IMG_TAG_RE = re.compile(r"<(?:[a-zA-Z0-9_-]+:)?img(?:[\s/>]|$)", re.IGNORECASE)
 
 
 def _has_visible_text(text: str) -> bool:
@@ -432,6 +432,8 @@ class Crawler(ABC):
     def _extract_images(self, chapter: Chapter, *, decompose: bool = True) -> Optional["PageSoup"]:
         chapter.setdefault("images", {})
         if ctx.config.crawler.ignore_images or not chapter.body:
+            return None
+        if not _IMG_TAG_RE.search(chapter.body):
             return None
 
         soup = self.scraper.make_soup(chapter.body)
