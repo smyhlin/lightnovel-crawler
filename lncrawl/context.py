@@ -216,20 +216,26 @@ class __AppContext__:
 
     def destroy(self):
         self.__ready = False
-        if "scheduler" in self.__dict__:
-            self.scheduler.stop()
-        if "sources" in self.__dict__:
-            self.sources.close()
-        if "mail" in self.__dict__:
-            self.mail.close()
-        if "db" in self.__dict__:
-            self.db.close()
-        if "lsp" in self.__dict__:
-            self.lsp.stop()
-        if "translator" in self.__dict__:
-            self.translator.close()
-        if "scraper" in self.__dict__:
-            self.scraper.close()
+        first_error: Optional[Exception] = None
+        for attr, method in (
+            ("scheduler", "stop"),
+            ("sources", "close"),
+            ("mail", "close"),
+            ("db", "close"),
+            ("lsp", "stop"),
+            ("translator", "close"),
+            ("scraper", "close"),
+        ):
+            if attr not in self.__dict__:
+                continue
+            try:
+                getattr(self.__dict__[attr], method)()
+            except Exception as exc:
+                if first_error is None:
+                    first_error = exc
+                logger.debug("Error closing %s: %r", attr, exc)
+        if first_error is not None:
+            raise first_error
 
     def setup(
         self,

@@ -31,3 +31,22 @@ class CrawlEvents:
             return
         self.last_update = now
         self.send("progress", phase=phase, done=done, total=total)
+
+
+def is_source_blocked_error(error: BaseException) -> bool:
+    from requests.exceptions import RequestException
+    from scraper.exceptions import Blocked, Poisoned
+
+    from ...exceptions import ServerError
+
+    if isinstance(error, (Blocked, Poisoned)):
+        return True
+    if isinstance(error, ServerError):
+        return error.status_code in (401, 403, 429)
+    if isinstance(error, RequestException):
+        response = getattr(error, "response", None)
+        return getattr(response, "status_code", None) in (401, 403, 429)
+    response = getattr(error, "response", None)
+    if response is not None and type(error).__name__ == "HTTPStatusError":
+        return getattr(response, "status_code", None) in (401, 403, 429)
+    return False

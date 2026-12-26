@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed, wait
 from queue import Empty, SimpleQueue
-from threading import Event, Semaphore, Thread
+from threading import Event, Lock, Semaphore, Thread
 from typing import (
     Any,
     Callable,
@@ -241,15 +241,27 @@ class TaskManager:
         *,
         desc: str,
         unit: str,
+        fail_fast: bool = False,
+        drain_on_exit: bool = False,
     ) -> Generator[Tuple[T, Optional[R], bool], None, None]:
         """Yield (item, result, failed) while keeping only a small queue ahead of the workers."""
         if not items:
             return
 
         pending: Dict[Future[R], T] = {}
+        pending_lock = Lock()
         finished: SimpleQueue[Future[R]] = SimpleQueue()
         remaining = iter(items)
         window = 2 * self.workers
+
+        def on_done(fut: Future[R]) -> None:
+            if fail_fast and not fut.cancelled() and fut.exception() is not None:
+                self.signal.set()
+                with pending_lock:
+                    to_cancel = [f for f in pending if f is not fut and not f.done()]
+                for f in to_cancel:
+                    f.cancel()
+            finished.put(fut)
 
         def refill() -> None:
             while len(pending) < window and not self.signal.is_set():
@@ -258,10 +270,12 @@ class TaskManager:
                 except StopIteration:
                     break
                 future = submit(item)
-                pending[future] = item
-                future.add_done_callback(finished.put)
+                with pending_lock:
+                    pending[future] = item
+                future.add_done_callback(on_done)
 
         bar = self.progress_bar(total=len(items), desc=desc, unit=unit)
+        original_exc: Optional[BaseException] = None
         try:
             refill()
             while pending and not self.signal.is_set():
@@ -272,11 +286,15 @@ class TaskManager:
                     continue
                 if self.signal.is_set():
                     break
-                item = pending.pop(future)
+                with pending_lock:
+                    item = pending.pop(future)
                 failed = False
                 try:
                     result = future.result()
                 except Exception as exc:
+                    if fail_fast:
+                        self.signal.set()
+                        raise
                     bar.write(repr(exc))
                     result = None
                     failed = not future.cancelled()
@@ -287,15 +305,44 @@ class TaskManager:
                 refill()
 
             # Cancellation stops reporting results, but completed errors still count.
-            for future, item in pending.items():
-                if future.done() and not future.cancelled() and future.exception() is not None:
-                    yield item, None, True
-        except KeyboardInterrupt:
-            self.signal.set()
+            for future, item in list(pending.items()):
+                if future.done() and not future.cancelled():
+                    exc = future.exception()
+                    if exc is not None:
+                        if fail_fast:
+                            pending.pop(future, None)
+                            raise exc
+                        yield item, None, True
+        except BaseException as exc:
+            original_exc = exc
+            if isinstance(exc, KeyboardInterrupt):
+                self.signal.set()
             raise
         finally:
-            self.cancel_futures(pending)
-            bar.close()
+            if (fail_fast or drain_on_exit) and (original_exc is not None or pending):
+                self.signal.set()
+            cleanup_errors: List[Exception] = []
+            try:
+                self.cancel_futures(pending)
+            except Exception as exc:
+                cleanup_errors.append(exc)
+            if drain_on_exit and pending:
+                try:
+                    active = [f for f in pending if not f.done() and not f.cancel()]
+                    if active:
+                        wait(active)
+                except Exception as exc:
+                    cleanup_errors.append(exc)
+            try:
+                bar.close()
+            except Exception as exc:
+                cleanup_errors.append(exc)
+            if cleanup_errors:
+                if original_exc is not None:
+                    for err in cleanup_errors:
+                        ctx.logger.debug("Suppressed cleanup error after failure: %r", err)
+                else:
+                    raise cleanup_errors[0]
 
     def resolve_futures(
         self,

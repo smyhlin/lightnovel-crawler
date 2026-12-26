@@ -14,7 +14,7 @@ from ..core import Chapter as CrawlerChapter, Crawler, Novel as CrawlerNovel, Se
 from ..core.tiers import describe, is_stale, stamp
 from ..dao import Chapter, ChapterImage, Novel
 from ..enums import LanguageCode
-from ..exceptions import ServerErrors
+from ..exceptions import AbortedException, ServerErrors
 from .chapters import EMPTY_ATTEMPTS_KEY
 
 logger = logging.getLogger(__name__)
@@ -200,7 +200,12 @@ class CrawlerService:
         if not url.host:
             raise ServerErrors.invalid_url
 
+        if signal and signal.is_set():
+            raise AbortedException()
+
         with self.prepare_crawler(user_id, novel.url, signal, custom) as crawler:
+            if signal and signal.is_set():
+                raise AbortedException()
             # check if download is necessary. Staleness needs positive evidence: the same
             # tier, both versions known, and different. A host that moved tiers, or content
             # stamped before this existed, is left alone rather than re-downloaded.

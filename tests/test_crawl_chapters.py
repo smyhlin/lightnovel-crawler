@@ -1,5 +1,6 @@
 from concurrent.futures import Future
 from contextlib import closing
+from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
@@ -24,10 +25,26 @@ def test_selection_limit_counts_unique_chapters():
         parse_chapter_ranges("1-20000,20001")
 
 
-@pytest.mark.parametrize("selection", [
-    "", "1,", ",1", "1,,2", "0", "2-1", "1-100001", "100001",
-    "1-", "-1", "1 - -2", "1 2", "１", "1\u00a0,2", "9" * 2049,
-])
+@pytest.mark.parametrize(
+    "selection",
+    [
+        "",
+        "1,",
+        ",1",
+        "1,,2",
+        "0",
+        "2-1",
+        "1-100001",
+        "100001",
+        "1-",
+        "-1",
+        "1 - -2",
+        "1 2",
+        "１",
+        "1\u00a0,2",
+        "9" * 2049,
+    ],
+)
 def test_selection_rejects_invalid_input(selection):
     with pytest.raises(ValueError):
         parse_chapter_ranges(selection)
@@ -38,7 +55,10 @@ def test_selection_maps_positions_in_grouped_order():
     with patch("lncrawl.commands.crawl.crawl.ctx.chapters") as chapters:
         chapters.list_ids.side_effect = [["one"], ["three", "four", "five"]]
         assert select_chapter_ids(novel, parse_chapter_ranges("3-5,1,4")) == [
-            "one", "three", "four", "five"
+            "one",
+            "three",
+            "four",
+            "five",
         ]
         assert chapters.list_ids.call_args_list == [
             call(novel_id="novel", offset=0, limit=1),
@@ -191,3 +211,435 @@ def test_batched_image_lookup_uses_only_selected_committed_chapters(monkeypatch,
         assert set(images.iter_ids_for_chapters(chapter_ids)) == {"image-2", "image-3"}
     finally:
         engine.dispose()
+
+
+def test_download_queue_fail_fast_stops_admission_and_propagates_error():
+    from scraper.exceptions import Blocked, Layer
+
+    submitted = []
+
+    def submit(item: int) -> Future[int]:
+        submitted.append(item)
+        future: Future[int] = Future()
+        if item == 0:
+            future.set_exception(Blocked(Layer.ACCESS, "blocked"))
+        return future
+
+    with patch.object(ctx.logger, "progress_bar", False), closing(TaskManager(workers=2)) as tasks:
+        with pytest.raises(Blocked):
+            with closing(
+                tasks.resolve_bounded(
+                    range(50),
+                    submit,
+                    desc="Chapters",
+                    unit=" c",
+                    fail_fast=True,
+                    drain_on_exit=True,
+                )
+            ) as results:
+                list(results)
+
+    assert submitted == [0]
+    assert tasks.signal.is_set()
+
+
+def test_download_queue_drain_joins_active_worker_before_cleanup_and_ignores_unrelated_pool():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event as ThreadEvent
+
+    from scraper.exceptions import Blocked, Layer
+
+    events_order = []
+    submitted = []
+    active_started = ThreadEvent()
+    release_active = ThreadEvent()
+    queued_ran = ThreadEvent()
+    unrelated_release = ThreadEvent()
+
+    def run_item(item: int) -> int:
+        if item == 0:
+            active_started.wait(timeout=5)
+            raise Blocked(Layer.ACCESS, "rate limited")
+        if item == 1:
+            active_started.set()
+            assert release_active.wait(timeout=5)
+            events_order.append("active_persisted")
+            return 10
+        queued_ran.set()
+        return item
+
+    unrelated_pool = ThreadPoolExecutor(max_workers=1)
+    unrelated_future = unrelated_pool.submit(unrelated_release.wait, 5)
+    try:
+        with (
+            patch.object(ctx.logger, "progress_bar", False),
+            closing(TaskManager(workers=2)) as tasks,
+        ):
+
+            def submit(item: int) -> Future[int]:
+                submitted.append(item)
+                return tasks.submit_task(run_item, item)
+
+            # Release active worker from another thread shortly after signal is set.
+            from threading import Thread
+
+            def release_when_signaled() -> None:
+                assert tasks.signal.wait(timeout=5)
+                release_active.set()
+
+            releaser = Thread(target=release_when_signaled, daemon=True)
+            releaser.start()
+
+            with pytest.raises(Blocked):
+                with closing(
+                    tasks.resolve_bounded(
+                        range(20),
+                        submit,
+                        desc="Chapters",
+                        unit=" c",
+                        fail_fast=True,
+                        drain_on_exit=True,
+                    )
+                ) as results:
+                    list(results)
+            events_order.append("spool_cleanup")
+            releaser.join(timeout=5)
+
+        assert submitted == [0, 1, 2, 3]
+        assert not queued_ran.is_set()
+        assert events_order == ["active_persisted", "spool_cleanup"]
+        assert not unrelated_future.done()
+    finally:
+        unrelated_release.set()
+        unrelated_pool.shutdown(wait=True)
+
+
+def test_download_queue_cleanup_error_does_not_mask_original_failure():
+    from scraper.exceptions import Poisoned
+
+    def submit(item: int) -> Future[int]:
+        future: Future[int] = Future()
+        if item == 0:
+            future.set_exception(Poisoned("https://example.com/1", "decoy"))
+        return future
+
+    with patch.object(ctx.logger, "progress_bar", False), closing(TaskManager(workers=2)) as tasks:
+        with patch.object(tasks, "cancel_futures", side_effect=RuntimeError("cleanup boom")):
+            with pytest.raises(Poisoned):
+                with closing(
+                    tasks.resolve_bounded(
+                        range(10),
+                        submit,
+                        desc="Chapters",
+                        unit=" c",
+                        fail_fast=True,
+                        drain_on_exit=True,
+                    )
+                ) as results:
+                    list(results)
+
+
+def _stage_workspace_package(tmp_path: Path) -> Path:
+    import shutil
+
+    repo_root = Path(__file__).resolve().parents[1]
+    staged = tmp_path / "pkg"
+    pkg_dir = staged / "lncrawl"
+    shutil.copytree(repo_root / "lncrawl", pkg_dir)
+    shutil.copytree(repo_root / "workspace" / "lncrawl", pkg_dir, dirs_exist_ok=True)
+    (staged / "sources").symlink_to(repo_root / "sources")
+    return staged
+
+
+@pytest.mark.parametrize(
+    "scenario,expected_code",
+    [
+        ("blocked", "source_blocked"),
+        ("poisoned", "source_blocked"),
+        ("http_429", "source_blocked"),
+        ("server_403", "source_blocked"),
+        ("server_500", "chapter_failed"),
+        ("generic", "chapter_failed"),
+        ("unfinished", "chapter_failed"),
+        ("cancelled", "chapter_failed"),
+    ],
+)
+def test_packaged_workspace_cli_failfast_and_drain_subprocess(tmp_path, scenario, expected_code):
+    import json
+    import os
+    import subprocess
+    import sys
+
+    staged = _stage_workspace_package(tmp_path)
+    app_dir = tmp_path / "app"
+    trace_path = tmp_path / "trace.json"
+
+    driver = f"""
+import json, os, sys
+from pathlib import Path
+from threading import Event, Thread
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import requests
+from scraper.exceptions import Blocked, Layer, Poisoned
+
+import lncrawl
+from lncrawl.context import ctx
+from lncrawl.core.taskman import TaskManager
+from lncrawl.dao import Chapter, Novel, Volume
+from lncrawl.exceptions import ServerError
+
+scenario = {scenario!r}
+trace_path = Path({str(trace_path)!r})
+trace = {{
+    "submitted": [],
+    "timeline": [],
+    "image_calls": 0,
+    "binder_calls": 0,
+    "writes_after_cleanup": 0,
+    "cleanup_done": False,
+}}
+
+active_started = Event()
+release_active = Event()
+
+orig_db_close = None
+
+def run():
+    novel_url = "https://example.com/novel"
+    novel = Novel(id="n1", domain="example.com", url=novel_url, title="Test Novel", chapter_count=12, volume_count=1)
+    vol = Volume(id="v1", novel_id="n1", serial=1, title="Volume 1")
+    chapters = [
+        Chapter(id=f"c{{i:02d}}", novel_id="n1", volume_id="v1", serial=i, url=f"{{novel_url}}/{{i}}", title=f"Ch {{i}}")
+        for i in range(1, 13)
+    ]
+
+    taskman = TaskManager(workers=2)
+    fake_crawler = SimpleNamespace(
+        can_login=False,
+        taskman=taskman,
+        scraper=SimpleNamespace(signal=None, close=lambda: None),
+        close=lambda: taskman.close(),
+    )
+
+    def fake_fetch_novel(user_id, url, custom=None):
+        with ctx.db.session() as sess:
+            sess.add(novel)
+            sess.add(vol)
+            sess.add_all(chapters)
+            sess.commit()
+        return novel
+
+    def fake_fetch_chapter(user_id, chapter_id, signal=None, custom=None, refresh=False, novel=None):
+        trace["submitted"].append(chapter_id)
+        if chapter_id == "c01":
+            if scenario == "blocked":
+                active_started.wait(timeout=5)
+                raise Blocked(Layer.ACCESS, "blocked")
+            if scenario == "poisoned":
+                raise Poisoned(f"{{novel_url}}/1", "decoy")
+            if scenario == "http_429":
+                resp = requests.Response()
+                resp.status_code = 429
+                raise requests.HTTPError("too many requests", response=resp)
+            if scenario == "server_403":
+                raise ServerError(403, "Forbidden")
+            if scenario == "server_500":
+                raise ServerError(500, "Server error")
+            if scenario == "generic":
+                raise RuntimeError("boom")
+            if scenario == "unfinished":
+                ch = ctx.chapters.get(chapter_id)
+                ch.is_done = False
+                return ch
+            if scenario == "cancelled":
+                taskman.signal.set()
+                ch = ctx.chapters.get(chapter_id)
+                ch.is_done = False
+                return ch
+        if chapter_id == "c02" and scenario == "blocked":
+            active_started.set()
+            assert release_active.wait(timeout=5)
+            if trace["cleanup_done"]:
+                trace["writes_after_cleanup"] += 1
+            with ctx.db.session() as sess:
+                ch = sess.get(Chapter, chapter_id)
+                ch.is_done = True
+                sess.add(ch)
+                sess.commit()
+            trace["timeline"].append("active_worker_committed")
+            return ctx.chapters.get(chapter_id)
+        ch = ctx.chapters.get(chapter_id)
+        if signal and signal.is_set():
+            return ch
+        ch.is_done = True
+        return ch
+
+    if scenario == "blocked":
+        def releaser():
+            assert taskman.signal.wait(timeout=5)
+            release_active.set()
+        Thread(target=releaser, daemon=True).start()
+
+    def fake_fetch_image(*args, **kwargs):
+        trace["image_calls"] += 1
+
+    def fake_make_artifact(*args, **kwargs):
+        trace["binder_calls"] += 1
+
+    orig_destroy = ctx.destroy
+    def wrapped_destroy():
+        trace["timeline"].append("spool_cleanup_start")
+        trace["cleanup_done"] = True
+        orig_destroy()
+        trace["timeline"].append("spool_cleanup_end")
+        if scenario == "blocked":
+            raise OSError("simulated cleanup failure")
+
+    with (
+        patch.object(ctx.sources, "load", lambda *a, **k: None),
+        patch.object(ctx.sources, "get_domain", lambda u: "example.com"),
+        patch.object(ctx.sources, "get_source", lambda d: SimpleNamespace(is_disabled=False)),
+        patch.object(ctx.sources, "init_crawler", lambda u: fake_crawler),
+        patch.object(ctx.scraper, "exit_count", lambda: 2),
+        patch.object(ctx.crawler, "fetch_novel", fake_fetch_novel),
+        patch.object(ctx.crawler, "fetch_chapter", fake_fetch_chapter),
+        patch.object(ctx.crawler, "fetch_image", fake_fetch_image),
+        patch.object(ctx.binder, "make_artifact", fake_make_artifact),
+        patch.object(ctx, "destroy", wrapped_destroy),
+    ):
+        sys.argv = ["lncrawl", "crawl", novel_url, "--all", "-f", "epub"]
+        try:
+            lncrawl.main()
+        finally:
+            trace_path.write_text(json.dumps(trace), encoding="utf-8")
+
+run()
+"""
+    script_path = tmp_path / f"run_{scenario}.py"
+    script_path.write_text(driver, encoding="utf-8")
+
+    r_fd, w_fd = os.pipe()
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(staged)
+    env["LNCRAWL_DATA_PATH"] = str(app_dir)
+    env["WORKSPACE_LN_EVENTS"] = str(w_fd)
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(script_path)],
+            env=env,
+            pass_fds=(w_fd,),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    finally:
+        os.close(w_fd)
+        raw_events = os.read(r_fd, 65536).decode("utf-8")
+        os.close(r_fd)
+
+    assert proc.returncode == 1, f"rc={proc.returncode}, stdout={proc.stdout}, stderr={proc.stderr}"
+    events = [json.loads(line) for line in raw_events.splitlines() if line.strip()]
+    error_events = [ev for ev in events if ev.get("type") == "error"]
+    output_events = [ev for ev in events if ev.get("type") == "output"]
+    assert error_events == [{"type": "error", "code": expected_code}], f"events={events}"
+    assert output_events == []
+
+    trace = json.loads(trace_path.read_text(encoding="utf-8"))
+    assert len(trace["submitted"]) <= 4, f"submitted too many chapters: {trace['submitted']}"
+    assert trace["image_calls"] == 0
+    assert trace["binder_calls"] == 0
+    assert trace["writes_after_cleanup"] == 0
+    if scenario == "blocked":
+        assert trace["timeline"].index("active_worker_committed") < trace["timeline"].index(
+            "spool_cleanup_start"
+        )
+
+
+def test_standalone_crawl_continues_remaining_chapters_after_failure(tmp_path):
+    import json
+    import os
+    import subprocess
+    import sys
+
+    app_dir = tmp_path / "app"
+    trace_path = tmp_path / "trace.json"
+    repo_root = Path(__file__).resolve().parents[1]
+
+    driver = f"""
+import json, sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import lncrawl
+from lncrawl.commands.crawl import app as crawl_app
+from lncrawl.context import ctx
+from lncrawl.core.taskman import TaskManager
+from lncrawl.dao import Chapter, Novel, Volume
+
+trace_path = Path({str(trace_path)!r})
+attempted = []
+
+novel_url = "https://example.com/novel"
+novel = Novel(id="n1", domain="example.com", url=novel_url, title="Test Novel", chapter_count=6, volume_count=1)
+vol = Volume(id="v1", novel_id="n1", serial=1, title="Volume 1")
+chapters = [
+    Chapter(id=f"c{{i:02d}}", novel_id="n1", volume_id="v1", serial=i, url=f"{{novel_url}}/{{i}}", title=f"Ch {{i}}")
+    for i in range(1, 7)
+]
+taskman = TaskManager(workers=2)
+fake_crawler = SimpleNamespace(
+    can_login=False,
+    taskman=taskman,
+    scraper=SimpleNamespace(signal=None, close=lambda: None),
+    close=lambda: taskman.close(),
+)
+
+def fake_fetch_novel(user_id, url, custom=None):
+    with ctx.db.session() as sess:
+        sess.add(novel)
+        sess.add(vol)
+        sess.add_all(chapters)
+        sess.commit()
+    return novel
+
+def fake_fetch_chapter(user_id, chapter_id, signal=None, custom=None, refresh=False, novel=None):
+    attempted.append(chapter_id)
+    if chapter_id == "c01":
+        raise RuntimeError("transient error")
+    ch = ctx.chapters.get(chapter_id)
+    ch.is_done = True
+    return ch
+
+assert lncrawl.is_workspace is False
+with (
+    patch.object(ctx.sources, "load", lambda *a, **k: None),
+    patch.object(ctx.sources, "close", lambda: None),
+    patch.object(ctx.sources, "init_crawler", lambda u: fake_crawler),
+    patch.object(ctx.crawler, "fetch_novel", fake_fetch_novel),
+    patch.object(ctx.crawler, "fetch_chapter", fake_fetch_chapter),
+    patch.object(ctx.binder, "make_artifact", lambda *a, **k: SimpleNamespace(is_available=False)),
+):
+    try:
+        crawl_app(["--noin", "--all", "-f", "epub", novel_url], standalone_mode=False)
+    finally:
+        trace_path.write_text(json.dumps(sorted(attempted)), encoding="utf-8")
+        ctx.destroy()
+"""
+    script_path = tmp_path / "run_standalone.py"
+    script_path.write_text(driver, encoding="utf-8")
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(repo_root)
+    env["LNCRAWL_DATA_PATH"] = str(app_dir)
+    proc = subprocess.run(
+        [sys.executable, str(script_path)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"rc={proc.returncode}, stdout={proc.stdout}, stderr={proc.stderr}"
+    attempted = json.loads(trace_path.read_text(encoding="utf-8"))
+    assert attempted == [f"c{i:02d}" for i in range(1, 7)]

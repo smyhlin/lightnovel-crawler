@@ -13,7 +13,7 @@ from ... import is_workspace
 from ...context import ctx
 from ...enums import OutputFormat
 from .app import app
-from .events import CrawlEvents
+from .events import CrawlEvents, is_source_blocked_error
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +24,9 @@ def parse_chapter_ranges(value: str) -> List[Tuple[int, int]]:
         raise ValueError("Chapter selection exceeds 2048 characters")
     ranges = []
     for part in value.split(","):
-        match = re.fullmatch(r"[ \t\n\r\f\v]*([0-9]+)[ \t\n\r\f\v]*(?:-[ \t\n\r\f\v]*([0-9]+)[ \t\n\r\f\v]*)?", part)
+        match = re.fullmatch(
+            r"[ \t\n\r\f\v]*([0-9]+)[ \t\n\r\f\v]*(?:-[ \t\n\r\f\v]*([0-9]+)[ \t\n\r\f\v]*)?", part
+        )
         if not match:
             raise ValueError("Expected comma-separated chapter numbers or ranges")
         # Strip zeroes before conversion to avoid Python's integer string length limit.
@@ -250,9 +252,7 @@ def crawl(
         if end > novel.chapter_count:
             events.send("error", code="range_unavailable")
             raise typer.BadParameter("END exceeds the chapter count", param_hint="--range")
-        chapters = ctx.chapters.list_ids(
-            novel_id=novel.id, offset=start - 1, limit=end - start + 1
-        )
+        chapters = ctx.chapters.list_ids(novel_id=novel.id, offset=start - 1, limit=end - start + 1)
     elif not non_interactive and not (range_all or range_first or range_last):
         from .prompts import prompt_range_selection
 
@@ -302,31 +302,57 @@ def crawl(
     if exits > 1:
         taskman.init_executor(min(len(chapters), exits, ctx.config.crawler.runner_concurrency))
 
+    unique_chapters = list(dict.fromkeys(chapters))
+    prev_scraper_signal = crawler.scraper.signal
+    if is_workspace and exits == 1:
+        crawler.scraper.signal = taskman.signal
+
     chapter_downloads = taskman.resolve_bounded(
-        sorted(set(chapters)),
+        unique_chapters if is_workspace else sorted(unique_chapters),
         lambda chapter_id: taskman.submit_task(
             ctx.crawler.fetch_chapter,
             user_id,
             chapter_id,
+            signal=taskman.signal if is_workspace else None,
             custom=None if exits > 1 else crawler,
             refresh=refresh,
             novel=novel,
         ),
         desc="Chapters",
         unit=" c",
+        fail_fast=is_workspace,
+        drain_on_exit=is_workspace,
     )
     fetched_chapters: List[str] = []
     failed_chapters: List[str] = []
     completed = 0
-    with closing(chapter_downloads):
-        for chapter_id, chapter, failed in chapter_downloads:
-            if failed:
-                failed_chapters.append(chapter_id)
-            if chapter:
-                fetched_chapters.append(chapter.id)
-                if is_workspace and chapter.is_done:
-                    completed += 1
-                    events.progress("chapters", completed, len(chapters))
+    try:
+        with closing(chapter_downloads):
+            for chapter_id, chapter, failed in chapter_downloads:
+                if failed:
+                    failed_chapters.append(chapter_id)
+                if chapter:
+                    fetched_chapters.append(chapter.id)
+                    if is_workspace:
+                        if not chapter.is_done:
+                            failed_chapters.append(chapter_id)
+                            break
+                        completed += 1
+                        events.progress("chapters", completed, len(unique_chapters))
+                elif is_workspace:
+                    failed_chapters.append(chapter_id)
+                    break
+    except Exception as exc:
+        if is_workspace:
+            if is_source_blocked_error(exc):
+                raise
+            print(f"[red]Chapter download failed: {exc}[/red]")
+            events.send("error", code="chapter_failed")
+            raise typer.Exit(1) from exc
+        raise
+    finally:
+        if is_workspace and exits == 1:
+            crawler.scraper.signal = prev_scraper_signal
 
     if failed_chapters:
         failed_chapters.sort()
@@ -336,8 +362,8 @@ def crawl(
         if len(failed_chapters) > 10:
             print(f"[red]... and {len(failed_chapters) - 10} more[/red]")
 
-    if is_workspace and completed != len(chapters):
-        print(f"[red]Only {completed} of {len(chapters)} chapters downloaded[/red]")
+    if is_workspace and completed != len(unique_chapters):
+        print(f"[red]Only {completed} of {len(unique_chapters)} chapters downloaded[/red]")
         events.send("error", code="chapter_failed")
         raise typer.Exit(1)
 
