@@ -243,6 +243,54 @@ def test_download_queue_fail_fast_stops_admission_and_propagates_error():
     assert tasks.signal.is_set()
 
 
+def test_download_queue_preserves_trigger_when_earlier_worker_aborts_on_signal():
+    from scraper.exceptions import Blocked, Layer
+
+    from lncrawl.exceptions import AbortedException
+
+    active: Future[int] = Future()
+    active.set_running_or_notify_cancel()
+    blocked: Future[int] = Future()
+    trigger = Blocked(Layer.ACCESS, "blocked")
+    blocked.set_exception(trigger)
+
+    class AbortOnSignal(Event):
+        def set(self) -> None:
+            super().set()
+            if not active.done():
+                active.set_exception(AbortedException())
+
+    with (
+        patch.object(ctx.logger, "progress_bar", False),
+        closing(TaskManager(workers=2, signal=AbortOnSignal())) as tasks,
+    ):
+        with pytest.raises(Blocked) as caught:
+            list(
+                tasks.resolve_bounded(
+                    [active, blocked],
+                    lambda future: future,
+                    desc="Chapters",
+                    unit=" c",
+                    fail_fast=True,
+                    drain_on_exit=True,
+                )
+            )
+    assert caught.value is trigger
+    assert isinstance(active.exception(), AbortedException)
+
+
+def test_source_blocked_ignores_implicit_context_and_stops_at_cause_cycles():
+    from scraper.exceptions import Blocked, Layer
+
+    from lncrawl.commands.crawl.events import is_source_blocked_error
+
+    error = RuntimeError("parse failure")
+    error.__context__ = Blocked(Layer.ACCESS, "unrelated request")
+    error.__cause__ = ValueError("bad chapter")
+    error.__cause__.__cause__ = error
+    assert not is_source_blocked_error(error)
+
+
 def test_download_queue_drain_joins_active_worker_before_cleanup_and_ignores_unrelated_pool():
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event as ThreadEvent
@@ -253,20 +301,21 @@ def test_download_queue_drain_joins_active_worker_before_cleanup_and_ignores_unr
     submitted = []
     active_started = ThreadEvent()
     release_active = ThreadEvent()
-    queued_ran = ThreadEvent()
+    window_filled = ThreadEvent()
+    queued: list[Future[int]] = []
     unrelated_release = ThreadEvent()
 
     def run_item(item: int) -> int:
         if item == 0:
-            active_started.wait(timeout=5)
+            assert active_started.wait(timeout=5)
+            assert window_filled.wait(timeout=5)
             raise Blocked(Layer.ACCESS, "rate limited")
         if item == 1:
             active_started.set()
             assert release_active.wait(timeout=5)
             events_order.append("active_persisted")
             return 10
-        queued_ran.set()
-        return item
+        raise AssertionError("only the two active workers should start")
 
     unrelated_pool = ThreadPoolExecutor(max_workers=1)
     unrelated_future = unrelated_pool.submit(unrelated_release.wait, 5)
@@ -278,7 +327,14 @@ def test_download_queue_drain_joins_active_worker_before_cleanup_and_ignores_unr
 
             def submit(item: int) -> Future[int]:
                 submitted.append(item)
-                return tasks.submit_task(run_item, item)
+                if item < 2:
+                    return tasks.submit_task(run_item, item)
+                # Keep the queued work pending until cancelled. Do not race the
+                # executor's next dequeue against the first worker's failure.
+                queued.append(Future())
+                if item == 3:
+                    window_filled.set()
+                return queued[-1]
 
             # Release active worker from another thread shortly after signal is set.
             from threading import Thread
@@ -306,7 +362,7 @@ def test_download_queue_drain_joins_active_worker_before_cleanup_and_ignores_unr
             releaser.join(timeout=5)
 
         assert submitted == [0, 1, 2, 3]
-        assert not queued_ran.is_set()
+        assert len(queued) == 2 and all(f.cancelled() for f in queued)
         assert events_order == ["active_persisted", "spool_cleanup"]
         assert not unrelated_future.done()
     finally:
@@ -355,6 +411,7 @@ def _stage_workspace_package(tmp_path: Path) -> Path:
     "scenario,expected_code",
     [
         ("blocked", "source_blocked"),
+        ("blocked_toc", "source_blocked"),
         ("poisoned", "source_blocked"),
         ("http_429", "source_blocked"),
         ("server_403", "source_blocked"),
@@ -388,7 +445,7 @@ import lncrawl
 from lncrawl.context import ctx
 from lncrawl.core.taskman import TaskManager
 from lncrawl.dao import Chapter, Novel, Volume
-from lncrawl.exceptions import ServerError
+from lncrawl.exceptions import LNException, ServerError
 
 scenario = {scenario!r}
 trace_path = Path({str(trace_path)!r})
@@ -424,6 +481,8 @@ def run():
     )
 
     def fake_fetch_novel(user_id, url, custom=None):
+        if scenario == "blocked_toc":
+            raise LNException("Failed to parse chapter list") from Blocked(Layer.ACCESS, "blocked")
         with ctx.db.session() as sess:
             sess.add(novel)
             sess.add(vol)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+import errno
 import logging
 import os
 import re
@@ -372,21 +373,34 @@ def crawl(
     image_ids = sorted(set(ctx.images.iter_ids_for_chapters(fetched_chapters)))
     if image_ids:
         events.progress("images")
+
+        def fetch_image(image_id: str) -> Optional[OSError]:
+            try:
+                ctx.crawler.fetch_image(
+                    user_id, image_id, custom=crawler, refresh=refresh, novel=novel
+                )
+            except OSError as exc:
+                # The bounded queue treats download errors as optional. Pass a
+                # spool size violation back to the CLI before it can bind a partial book.
+                if is_workspace and exc.errno == errno.EFBIG:
+                    return exc
+                raise
+            return None
+
         image_downloads = taskman.resolve_bounded(
             image_ids,
-            lambda image_id: taskman.submit_task(
-                ctx.crawler.fetch_image,
-                user_id,
-                image_id,
-                custom=crawler,
-                refresh=refresh,
-                novel=novel,
-            ),
+            lambda image_id: taskman.submit_task(fetch_image, image_id),
             desc="Images",
             unit=" img",
+            drain_on_exit=is_workspace,
         )
+        failed_images = 0
         with closing(image_downloads):
-            failed_images = sum(failed for _, _, failed in image_downloads)
+            for _, size_error, failed in image_downloads:
+                if size_error is not None:
+                    events.send("error", code="file_size_limit")
+                    raise typer.Exit(1) from size_error
+                failed_images += failed
         if failed_images:
             print(f"[red]{failed_images} image(s) failed to download[/red]")
 

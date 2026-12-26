@@ -24,7 +24,8 @@ if TYPE_CHECKING:
     from requests import Response
     from scraper import Diagnosis, PageSoup, Scraper
 
-_HTML_TAG_RE = re.compile(r"<[^>]+>")
+# Leave quoted attributes to the DOM: a literal ">" need not end the tag.
+_HTML_TAG_RE = re.compile(r"""<[^<>"']+>""")
 _AMBIGUOUS_CONTENT_RE = re.compile(r"<!--|<script\b|<style\b", re.IGNORECASE)
 _IMG_TAG_RE = re.compile(r"<(?:[a-zA-Z0-9_-]+:)?img(?:[\s/>]|$)", re.IGNORECASE)
 

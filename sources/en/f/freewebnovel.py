@@ -178,7 +178,7 @@ class FreewebnovelCrawler(SoupTemplate):
                     seen.add(href)
                     added += 1
                     yield link
-            if added == 0 and not total_chapters:
+            if added == 0:
                 raise LNException(f"Chapter list page {page} repeated chapters")
 
         def parse_page_response(page: int, response) -> list[PageSoup]:
@@ -228,18 +228,14 @@ class FreewebnovelCrawler(SoupTemplate):
             desc="TOC",
             unit="page",
         )
-        emitted_rendered = has_rendered and current_page == 1
         with closing(fetched):
             for page, response in fetched:
-                if has_rendered and not emitted_rendered and page > current_page:
-                    yield from emit_links(current_page, rendered)
-                    emitted_rendered = True
                 links = parse_page_response(page, response)
                 del response
                 yield from emit_links(page, links)
                 del links
-        if has_rendered and not emitted_rendered:
-            yield from emit_links(current_page, rendered)
+                if has_rendered and page + 1 == current_page:
+                    yield from emit_links(current_page, rendered)
 
         if len(seen) < total_chapters:
             raise LNException(f"Incomplete chapter list: got {len(seen)} of {total_chapters}")

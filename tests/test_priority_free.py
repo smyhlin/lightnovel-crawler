@@ -377,6 +377,8 @@ def test_bounded_toc_caps_inflight_when_earliest_page_is_delayed():
         ("malformed", "Malformed chapter list page 2"),
         ("drift", "pagination changed at page 2"),
         ("duplicate", "repeated chapters"),
+        ("duplicate_known", "repeated chapters"),
+        ("duplicate_rendered", "repeated chapters"),
         ("cancel", ""),
     ],
 )
@@ -387,8 +389,9 @@ def test_bounded_toc_stops_scheduling_on_errors_drift_duplicates_or_cancel(mode,
     crawler.taskman.init_executor(1)  # window = 2
     novel = Novel(url="https://freewebnovel.net/a.html")
     total_chapters = 0 if mode == "duplicate" else 40
+    current_page = 2 if mode == "duplicate_rendered" else 1
     landing = PageSoup.create(
-        f'<div id="list-chapter" data-novel-id="42" data-current-page="1" '
+        f'<div id="list-chapter" data-novel-id="42" data-current-page="{current_page}" '
         f'data-page-size="2" data-total-page="20" '
         f'data-total-chapters="{total_chapters}" data-list-url="/ajax-chapter-list"></div>'
         '<ul id="idData">' + _chapter(1, "/a") + _chapter(2, "/a") + "</ul>"
@@ -408,11 +411,11 @@ def test_bounded_toc_stops_scheduling_on_errors_drift_duplicates_or_cancel(mode,
             return _Response(
                 {"code": 200, "page": 2, "pageSize": 2, "totalPage": 21, "html": _chapter(3, "/a")}
             )
-        if mode == "duplicate" and p == 2:
+        if mode.startswith("duplicate") and p in (1, 2):
             return _Response(
                 {
                     "code": 200,
-                    "page": 2,
+                    "page": p,
                     "pageSize": 2,
                     "html": _chapter(1, "/a") + _chapter(2, "/a"),
                 }
@@ -432,6 +435,6 @@ def test_bounded_toc_stops_scheduling_on_errors_drift_duplicates_or_cancel(mode,
             else:
                 with pytest.raises(LNException, match=match):
                     list(crawler.select_chapter_tags(landing, novel))
-        assert len(requested) <= 3  # stopped scheduling well before page 20
+        assert len(requested) <= 2  # no refill after the initial window
     finally:
         crawler.close()

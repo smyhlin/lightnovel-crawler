@@ -270,6 +270,36 @@ def test_fanmtl_preserves_order_and_handles_landing_overlap(monkeypatch, tmp_pat
         crawler.close()
 
 
+@pytest.mark.parametrize("query", ["page=bad", "page", "page=", "page=-1", "page=1&page=bad"])
+def test_fanmtl_rejects_malformed_pagination_without_publishing_landing(query):
+    crawler = FanMTLCrawler()
+    novel = CoreNovel(url="https://example.com/novel/story.html")
+    landing = _fanmtl_page(
+        [("Chapter A", "/novel/story_1.html")],
+        pagination_html=f'<a href="?{query}">Next</a>',
+    )
+    try:
+        with pytest.raises(LNException, match="Invalid chapter list page number"):
+            crawler.parse_chapter_list(landing, novel)
+        assert not novel.chapters
+    finally:
+        crawler.close()
+
+
+def test_fanmtl_ignores_navigation_without_a_page_parameter():
+    crawler = FanMTLCrawler()
+    novel = CoreNovel(url="https://example.com/novel/story.html")
+    landing = _fanmtl_page(
+        [("Chapter A", "/novel/story_1.html")],
+        pagination_html='<a href="#chapters">1</a><a href="?sort=asc">Oldest</a>',
+    )
+    try:
+        crawler.parse_chapter_list(landing, novel)
+        assert [chapter.title for chapter in novel.chapters] == ["Chapter A"]
+    finally:
+        crawler.close()
+
+
 @pytest.mark.parametrize("failure_mode", ["blocked", "none", "empty", "repeat_page1"])
 def test_fanmtl_rejects_missing_empty_or_repeated_page2(failure_mode):
     crawler = FanMTLCrawler()

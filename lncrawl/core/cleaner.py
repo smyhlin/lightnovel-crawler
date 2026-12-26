@@ -319,7 +319,8 @@ class TextCleaner:
         return ordered
 
     @staticmethod
-    def _valid_image_src(value: Any) -> Optional[str]:
+    def valid_image_src(value: Any) -> Optional[str]:
+        """Check the raw candidate before resolving it against a page URL."""
         if isinstance(value, list):
             value = " ".join(str(item) for item in value if item)
         if not isinstance(value, str):
@@ -327,17 +328,20 @@ class TextCleaner:
         src = value.strip()
         if not src or src.startswith("#"):
             return None
-        parsed = urlsplit(src)
-        if parsed.scheme and parsed.scheme.lower() not in ("http", "https"):
+        try:
+            parsed = urlsplit(src)
+        except ValueError:
             return None
-        if src.startswith("//") and not parsed.netloc:
+        if parsed.scheme and parsed.scheme not in ("http", "https"):
+            return None
+        if (parsed.scheme or src.startswith("//")) and not parsed.hostname:
             return None
         return src
 
     def clean_image(self, tag: Tag):
         src = None
         for name in self._ordered_image_src_attributes(self.image_src_attributes):
-            src = self._valid_image_src(tag.get(name))
+            src = self.valid_image_src(tag.get(name))
             if src:
                 break
         if not src:

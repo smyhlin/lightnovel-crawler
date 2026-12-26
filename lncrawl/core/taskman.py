@@ -255,9 +255,17 @@ class TaskManager:
         finished: SimpleQueue[Future[R]] = SimpleQueue()
         remaining = iter(items)
         window = 2 * self.workers
+        first_error: Optional[BaseException] = None
 
         def on_done(fut: Future[R]) -> None:
-            if fail_fast and not fut.cancelled() and fut.exception() is not None:
+            nonlocal first_error
+            exc = fut.exception() if fail_fast and not fut.cancelled() else None
+            if exc is not None:
+                # Signaling can immediately make an earlier submission fail with an abort.
+                with pending_lock:
+                    if first_error is not None:
+                        return
+                    first_error = exc
                 self.signal.set()
                 with pending_lock:
                     to_cancel = [f for f in pending if f is not fut and not f.done()]
@@ -306,15 +314,16 @@ class TaskManager:
                     bar.update()
                 refill()
 
+            if fail_fast:
+                with pending_lock:
+                    if first_error is not None:
+                        raise first_error
+                return
+
             # Cancellation stops reporting results, but completed errors still count.
-            for future, item in list(pending.items()):
-                if future.done() and not future.cancelled():
-                    exc = future.exception()
-                    if exc is not None:
-                        if fail_fast:
-                            pending.pop(future, None)
-                            raise exc
-                        yield item, None, True
+            for future, item in pending.items():
+                if future.done() and not future.cancelled() and future.exception() is not None:
+                    yield item, None, True
         except BaseException as exc:
             original_exc = exc
             if isinstance(exc, KeyboardInterrupt):

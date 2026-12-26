@@ -4,7 +4,7 @@ import re
 from typing import Any, Iterable, Optional
 from urllib.parse import quote_plus, urljoin, urlsplit
 
-from lncrawl.core import Chapter, Novel, PageSoup, SearchResult, SoupTemplate, Volume
+from lncrawl.core import Chapter, Novel, PageSoup, SearchResult, SoupTemplate, TextCleaner, Volume
 from lncrawl.exceptions import LNException
 
 _NOVEL_PATH = re.compile(r"^/novels/(\d+)-[^/]+\.html$")
@@ -22,6 +22,10 @@ def _https_url(base: str, href: Optional[str]) -> str:
     if url.scheme not in ("http", "https") or not url.netloc:
         return ""
     return url._replace(scheme="https", fragment="").geturl()
+
+
+def _image_url(base: str, src: Optional[str]) -> str:
+    return _https_url(base, TextCleaner.valid_image_src(src))
 
 
 def _book_url(base: str, href: str) -> str:
@@ -134,14 +138,14 @@ class RanobeLibCrawler(SoupTemplate):
     def _cover_url(soup: PageSoup, page_url: str, selector: str) -> str:
         for image in soup.select(selector):
             for attr in ("data-lazy-src", "data-src", "src"):
-                if url := _https_url(page_url, image.get(attr)):
+                if url := _image_url(page_url, image.get(attr)):
                     return url
         cover = soup.select_one(".poster figure.cover[style]")
         if cover:
             match = _COVER_BACKGROUND.search(cover.get("style"))
-            if match:
-                return _https_url(page_url, match[1])
-        return _https_url(page_url, soup.select_one('meta[property="og:image"]').get("content"))
+            if match and (url := _image_url(page_url, match[1])):
+                return url
+        return _image_url(page_url, soup.select_one('meta[property="og:image"]').get("content"))
 
     def parse_cover(self, soup: PageSoup, novel: Novel) -> None:
         cover = self._cover_url(
@@ -213,7 +217,7 @@ class RanobeLibCrawler(SoupTemplate):
         seen: set[str] = set()
         consumed_pages = 0
 
-        def append_rows(url: str, rows: list[dict[str, Any]]) -> None:
+        def validated_rows(url: str, rows: list[dict[str, Any]]) -> Iterable[tuple[str, str]]:
             for row in reversed(rows):
                 if not isinstance(row, dict):
                     raise LNException(f"Invalid Ranobes chapter at {url}")
@@ -224,11 +228,15 @@ class RanobeLibCrawler(SoupTemplate):
                 if chapter_url in seen:
                     raise LNException(f"Ranobes repeated a chapter at {url}")
                 seen.add(chapter_url)
+                yield title, chapter_url
+
+        def append_rows(rows: Iterable[tuple[str, str]]) -> None:
+            for title, chapter_url in rows:
                 chapters.append(Chapter(id=len(chapters) + 1, title=title, url=chapter_url))
 
-        # Both the pages and their contents run newest-first: drain pages from oldest
-        # (page_count) down to 2 in bounded reading order, then finish with page 1.
-        remaining_pages = list(range(page_count, 1, -1))
+        # Reserve the newest page before submitting work, but assign its IDs last.
+        newest = list(validated_rows(toc_url, first_rows))
+        remaining_pages = range(page_count, 1, -1)
         fetched = self.taskman.resolve_ordered_bounded(
             remaining_pages,
             lambda number: self.taskman.submit_task(
@@ -241,10 +249,10 @@ class RanobeLibCrawler(SoupTemplate):
             for _expected, (_, url, reported_count, rows) in fetched:
                 if reported_count is not None and reported_count != page_count:
                     raise LNException(f"Ranobes chapter pagination changed at {url}")
-                append_rows(url, rows)
+                append_rows(validated_rows(url, rows))
                 consumed_pages += 1
 
-        append_rows(toc_url, first_rows)
+        append_rows(newest)
         consumed_pages += 1
         if consumed_pages != page_count:
             raise LNException("Incomplete Ranobes chapter list")
@@ -282,6 +290,6 @@ class RanobeLibCrawler(SoupTemplate):
     def parse_chapter_body(self, soup: PageSoup, chapter: Chapter) -> None:
         for image in soup.select("img"):
             for attr in ("data-lazy-src", "data-src", "src"):
-                if url := _https_url(chapter.url, image.get(attr)):
+                if url := _image_url(chapter.url, image.get(attr)):
                     image.tag[attr] = url
         super().parse_chapter_body(soup, chapter)

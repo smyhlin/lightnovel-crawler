@@ -36,34 +36,40 @@ def _run_headless_crawl(
     staged: Path,
     app_dir: Path,
     *,
-    payload_bytes: int,
+    image_sizes: tuple[int, ...],
     with_events: bool,
+    fail_first_image: bool = False,
     max_output_bytes: int | None = None,
     inherited_hard_fsize: int | None = None,
 ) -> tuple[int, str, str, list[dict], list[Path]]:
     driver = f"""
-import random, sys
+import errno, random, sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import lncrawl
 from lncrawl.context import ctx
 from lncrawl.core.taskman import TaskManager
-from lncrawl.dao import Chapter, ChapterImage, Novel, Volume
+from lncrawl.dao import Chapter, Novel, Volume
 
 novel_url = "https://example.com/novel"
 novel = Novel(id="n1", domain="example.com", url=novel_url, title="Budget Book", chapter_count=1, volume_count=1)
 vol = Volume(id="v1", novel_id="n1", serial=1, title="Volume 1")
 ch = Chapter(id="c1", novel_id="n1", volume_id="v1", serial=1, url=f"{{novel_url}}/1", title="Chapter 1")
-half = {payload_bytes} // 2
 rng = random.Random(12345)
-img_payloads = {{
-    "blob1": rng.randbytes(half),
-    "blob2": rng.randbytes({payload_bytes} - half),
-}}
+img_payloads = {{f"blob{{i}}": rng.randbytes(n) for i, n in enumerate({image_sizes!r}, 1)}}
+
+def fake_download_image(url, output_file):
+    if {fail_first_image} and output_file.stem == "blob1":
+        raise OSError(errno.ENOSPC, "No space left on device")
+    ctx.files.save(output_file, img_payloads[output_file.stem])
+
 taskman = TaskManager(workers=1)
 fake_crawler = SimpleNamespace(
     can_login=False,
+    tier="legacy",
+    version=1,
+    download_image=fake_download_image,
     taskman=taskman,
     scraper=SimpleNamespace(signal=None, close=lambda: None),
     close=lambda: taskman.close(),
@@ -77,31 +83,14 @@ def fake_fetch_novel(user_id, url, custom=None):
 
 def fake_fetch_chapter(user_id, chapter_id, signal=None, custom=None, refresh=False, novel=None):
     row = ctx.chapters.get(chapter_id)
-    ctx.files.save_text(
-        row.content_file,
-        '<p>Story text.</p><p><img src="images/blob1.jpg" alt="blob1"/></p><p><img src="images/blob2.jpg" alt="blob2"/></p>',
-    )
-    ctx.images.sync(
-        row,
-        {{
-            "blob1": "https://example.com/blob1.jpg",
-            "blob2": "https://example.com/blob2.jpg",
-        }},
-    )
+    images = "".join(f'<p><img src="images/{{key}}.jpg" alt="{{key}}"/></p>' for key in img_payloads)
+    ctx.files.save_text(row.content_file, "<p>Story text.</p>" + images)
+    ctx.images.sync(row, {{key: f"https://example.com/{{key}}.jpg" for key in img_payloads}})
     row.is_done = True
     with ctx.db.session() as sess:
         sess.merge(row)
         sess.commit()
     return row
-
-def fake_fetch_image(user_id, image_id, signal=None, custom=None, refresh=False, novel=None):
-    img = ctx.images.get(image_id)
-    ctx.files.save(img.image_file, img_payloads[image_id])
-    img.is_done = True
-    with ctx.db.session() as sess:
-        sess.merge(img)
-        sess.commit()
-    return img
 
 with (
     patch.object(ctx.sources, "load", lambda *a, **k: None),
@@ -112,7 +101,6 @@ with (
     patch.object(ctx.scraper, "exit_count", lambda: 1),
     patch.object(ctx.crawler, "fetch_novel", fake_fetch_novel),
     patch.object(ctx.crawler, "fetch_chapter", fake_fetch_chapter),
-    patch.object(ctx.crawler, "fetch_image", fake_fetch_image),
 ):
     sys.argv = ["lncrawl", "crawl", novel_url, "--all", "-f", "epub"]
     lncrawl.main()
@@ -173,16 +161,16 @@ def test_default_budget_is_decoupled_from_events_pipe():
 
 def test_output_size_limit_boundaries_with_and_without_events_and_inherited_rlimit(tmp_path):
     staged = _stage_workspace_package(tmp_path)
-    payload_size = 140_000  # deterministic poorly compressible bytes
+    image_sizes = (70_000, 70_000)  # deterministic poorly compressible bytes
 
     # 1) Baseline run to measure exact final EPUB ZIP byte size (including central directory).
     rc, out, err, evs, epubs = _run_headless_crawl(
-        staged, tmp_path / "baseline", payload_bytes=payload_size, with_events=True
+        staged, tmp_path / "baseline", image_sizes=image_sizes, with_events=True
     )
     assert rc == 0, f"stdout={out}, stderr={err}"
     assert len(epubs) == 1
     exact_zip_size = epubs[0].stat().st_size
-    assert exact_zip_size > payload_size
+    assert exact_zip_size > sum(image_sizes)
 
     # 2) Tightly under budget (+64 bytes margin for timestamp deflate variance): succeeds identically WITH and WITHOUT events pipe!
     under_limit = exact_zip_size + 64
@@ -190,7 +178,7 @@ def test_output_size_limit_boundaries_with_and_without_events_and_inherited_rlim
         rc, out, err, evs, epubs = _run_headless_crawl(
             staged,
             tmp_path / f"under_limit_{with_events}",
-            payload_bytes=payload_size,
+            image_sizes=image_sizes,
             with_events=with_events,
             max_output_bytes=under_limit,
         )
@@ -212,7 +200,7 @@ def test_output_size_limit_boundaries_with_and_without_events_and_inherited_rlim
             rc, out, err, evs, epubs = _run_headless_crawl(
                 staged,
                 app_dir,
-                payload_bytes=payload_size,
+                image_sizes=image_sizes,
                 with_events=with_events,
                 max_output_bytes=exact_zip_size - delta,
             )
@@ -229,7 +217,7 @@ def test_output_size_limit_boundaries_with_and_without_events_and_inherited_rlim
     rc, out, err, evs, epubs = _run_headless_crawl(
         staged,
         tmp_path / "inherited_ok",
-        payload_bytes=payload_size,
+        image_sizes=image_sizes,
         with_events=True,
         max_output_bytes=exact_zip_size + 100_000,
         inherited_hard_fsize=inherited_under,
@@ -241,7 +229,7 @@ def test_output_size_limit_boundaries_with_and_without_events_and_inherited_rlim
     rc, out, err, evs, epubs = _run_headless_crawl(
         staged,
         tmp_path / "inherited_over",
-        payload_bytes=payload_size,
+        image_sizes=image_sizes,
         with_events=True,
         max_output_bytes=exact_zip_size + 100_000,
         inherited_hard_fsize=inherited_over,
@@ -257,13 +245,45 @@ def test_output_size_limit_boundaries_with_and_without_events_and_inherited_rlim
     rc, out, err, evs, epubs = _run_headless_crawl(
         staged,
         tmp_path / "small_followup",
-        payload_bytes=4096,
+        image_sizes=(4096,),
         with_events=True,
         max_output_bytes=exact_zip_size - 4096,
     )
     assert rc == 0, f"stdout={out}, stderr={err}"
     assert len(epubs) == 1
     assert [e for e in evs if e.get("type") == "output"]
+
+
+def test_single_image_over_budget_stops_before_binding(tmp_path):
+    rc, out, err, events, epubs = _run_headless_crawl(
+        _stage_workspace_package(tmp_path),
+        tmp_path / "oversized_image",
+        image_sizes=(256_000,),
+        with_events=True,
+        max_output_bytes=150_000,
+    )
+    assert rc == 1, f"stdout={out}, stderr={err}"
+    assert not epubs
+    assert not any(e.get("phase") == "epub" for e in events)
+    assert [e for e in events if e["type"] in ("error", "output")] == [
+        {"type": "error", "code": "file_size_limit"}
+    ]
+
+
+def test_unrelated_image_write_error_remains_optional(tmp_path):
+    rc, out, err, events, epubs = _run_headless_crawl(
+        _stage_workspace_package(tmp_path),
+        tmp_path / "optional_image",
+        image_sizes=(4096, 4096),
+        with_events=True,
+        fail_first_image=True,
+    )
+    assert rc == 0, f"stdout={out}, stderr={err}"
+    assert not any(e["type"] == "error" for e in events)
+    assert len(epubs) == 1
+    with zipfile.ZipFile(epubs[0]) as zf:
+        assert "EPUB/images/blob1.jpg" not in zf.namelist()
+        assert "EPUB/images/blob2.jpg" in zf.namelist()
 
 
 class _TempFiles(FileService):

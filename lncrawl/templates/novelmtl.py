@@ -71,15 +71,14 @@ class NovelMTLTemplate(SoupTemplate):
             href = anchor.get_attr("href")
             if not href:
                 continue
+            qparams = parse_qs(urlparse(href).query, keep_blank_values=True)
+            values = qparams.get("page")
+            if values is None:
+                continue
+            if len(values) != 1 or not values[0].isascii() or not values[0].isdecimal():
+                raise LNException("Invalid chapter list page number")
+            num = int(values[0])
             abs_url = self.absolute_url(href, page_url=novel.url)
-            parsed = urlparse(abs_url)
-            qparams = parse_qs(parsed.query)
-            if "page" not in qparams or not qparams["page"]:
-                continue
-            try:
-                num = int(qparams["page"][0])
-            except ValueError:
-                continue
             parsed_links.append((num, anchor.text.strip(), abs_url.split("?")[0], qparams))
 
         if not parsed_links:

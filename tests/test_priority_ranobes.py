@@ -228,6 +228,25 @@ def test_reader_preserves_image_only_paragraphs_and_picks_lazy_urls(crawler):
         assert forbidden not in body
 
 
+@pytest.mark.parametrize(
+    "lazy", ["#", "#placeholder", "https://[broken/map.jpg", "https:///map.jpg", "//:80/map.jpg"]
+)
+def test_invalid_lazy_images_fall_back_before_url_resolution(crawler, lazy):
+    chapter = Chapter(id=1, url=f"{_NET}/the-story-42/12.html")
+    page = PageSoup.create(
+        f'<div id="arrticle"><p><img data-src="{lazy}" src="/map.jpg"></p></div>'
+        '<div class="r-fullstory-poster"><div class="poster">'
+        f'<img data-lazy-src="{lazy}" src="//cdn.example.org/cover.jpg"></div></div>'
+    )
+    novel = Novel(url=_BOOK)
+    crawler.parse_cover(page, novel)
+    with patch.object(crawler.scraper, "get_soup", return_value=page):
+        crawler.download_chapter(chapter)
+
+    assert novel.cover_url == "https://cdn.example.org/cover.jpg"
+    assert chapter.body == f'<p><img src="{_NET}/map.jpg"/></p>'
+
+
 def test_cleaner_allows_source_specific_image_attribute_override(crawler):
     crawler.cleaner.image_src_attributes = ["data-hd-src", "data-src", "src"]
     soup = PageSoup.create(
@@ -434,7 +453,7 @@ def test_ranobes_bounded_toc_caps_inflight_when_oldest_page_is_delayed(crawler):
         release_oldest.set()
 
 
-@pytest.mark.parametrize("mode", ["drift", "malformed", "duplicate", "cancel"])
+@pytest.mark.parametrize("mode", ["drift", "malformed", "duplicate", "duplicate_first", "cancel"])
 def test_ranobes_bounded_toc_stops_on_drift_malformed_duplicate_or_cancel(crawler, mode):
     from lncrawl.exceptions import AbortedException
 
@@ -455,6 +474,8 @@ def test_ranobes_bounded_toc_stops_on_drift_malformed_duplicate_or_cancel(crawle
             return _toc(("Chapter 1", "/the-story-42/1.html"), page_count=total_pages + 1)
         if mode == "malformed" and p == total_pages:
             return PageSoup.create("<script>window.__DATA__ = {bad json;</script>")
+        if mode == "duplicate_first" and p == total_pages:
+            return _toc(("Chapter 1", "/the-story-42/30.html"), page_count=total_pages)
         if mode == "duplicate" and p == total_pages - 1:
             return _toc(("Chapter 1", "/the-story-42/1.html"), page_count=total_pages)
         if mode == "cancel" and p == total_pages:

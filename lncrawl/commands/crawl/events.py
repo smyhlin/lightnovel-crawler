@@ -47,16 +47,19 @@ def is_source_blocked_error(error: BaseException) -> bool:
 
     from ...exceptions import ServerError
 
-    if isinstance(error, (Blocked, Poisoned)):
-        return True
-    if isinstance(error, ServerError):
-        return error.status_code in (401, 403, 429)
-    if isinstance(error, RequestException):
-        response = getattr(error, "response", None)
-        return getattr(response, "status_code", None) in (401, 403, 429)
-    response = getattr(error, "response", None)
-    if response is not None and type(error).__name__ == "HTTPStatusError":
-        return getattr(response, "status_code", None) in (401, 403, 429)
+    current: Optional[BaseException] = error
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, (Blocked, Poisoned)):
+            return True
+        if isinstance(current, ServerError) and current.status_code in (401, 403, 429):
+            return True
+        if isinstance(current, RequestException) or type(current).__name__ == "HTTPStatusError":
+            response = getattr(current, "response", None)
+            if getattr(response, "status_code", None) in (401, 403, 429):
+                return True
+        current = current.__cause__
     return False
 
 
