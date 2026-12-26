@@ -57,6 +57,7 @@ class BinderService:
         signal=Event(),
         chapter_ids: Optional[Sequence[str]] = None,
         strict: bool = False,
+        max_output_bytes: Optional[int] = None,
     ) -> Artifact:
         make = archive_maker.get(format)
         if not callable(make):
@@ -86,9 +87,12 @@ class BinderService:
             shutil.rmtree(working_dir, True)
             working_dir.mkdir(parents=True)
             extra_kwargs = {}
-            if format == OutputFormat.epub and (chapter_ids is not None or strict):
-                extra_kwargs["chapter_ids"] = chapter_ids
-                extra_kwargs["strict"] = strict
+            if format == OutputFormat.epub:
+                if chapter_ids is not None or strict:
+                    extra_kwargs["chapter_ids"] = chapter_ids
+                    extra_kwargs["strict"] = strict
+                if max_output_bytes is not None:
+                    extra_kwargs["max_output_bytes"] = max_output_bytes
             make(working_dir, signal=signal, artifact=artifact, epub=epub, **extra_kwargs)
             file = ctx.files.resolve(artifact.output_file)
             if file.is_file():

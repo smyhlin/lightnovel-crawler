@@ -13,7 +13,7 @@ from ... import is_workspace
 from ...context import ctx
 from ...enums import OutputFormat
 from .app import app
-from .events import CrawlEvents, is_source_blocked_error
+from .events import CrawlEvents, is_source_blocked_error, resolve_output_size_limit
 
 logger = logging.getLogger(__name__)
 
@@ -399,8 +399,9 @@ def crawl(
     else:
         formats = list(format_set)
 
-    from ...exceptions import LNException
+    from ...exceptions import LNException, OutputSizeLimitError
 
+    max_output_bytes = resolve_output_size_limit() if is_workspace else None
     artifacts: Dict[OutputFormat, Artifact] = {}
     for fmt in formats:
         with console.status(f"Generating {fmt}..."):
@@ -413,7 +414,14 @@ def crawl(
                     epub=artifacts.get(OutputFormat.epub),
                     chapter_ids=tuple(unique_chapters) if is_workspace else None,
                     strict=is_workspace,
+                    max_output_bytes=max_output_bytes,
                 )
+            except OutputSizeLimitError as exc:
+                if is_workspace:
+                    print(f"[red]Failed to generate [b]{fmt.value}[/b]: {exc}[/red]")
+                    events.send("error", code="file_size_limit")
+                    raise typer.Exit(1) from exc
+                raise
             except LNException as exc:
                 if is_workspace:
                     print(f"[red]Failed to generate [b]{fmt.value}[/b]: {exc}[/red]")

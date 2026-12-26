@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "LNException",
+    "OutputSizeLimitError",
     "ServerError",
     "ServerErrors",
     "WebSocketError",
@@ -33,6 +34,18 @@ __all__ = [
 
 class LNException(Exception):
     pass
+
+
+class OutputSizeLimitError(LNException):
+    """Raised when a generated output archive exceeds the allowed byte budget."""
+
+    def __init__(self, limit_bytes: int | None = None, actual_bytes: int | None = None) -> None:
+        self.limit_bytes = limit_bytes
+        self.actual_bytes = actual_bytes
+        message = "EPUB output exceeds maximum allowed file size"
+        if limit_bytes is not None:
+            message += f" ({limit_bytes} bytes)"
+        super().__init__(message)
 
 
 ScraperErrorGroup = (

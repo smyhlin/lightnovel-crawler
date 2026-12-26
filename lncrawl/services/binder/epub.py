@@ -1,3 +1,4 @@
+import errno
 from html import escape
 import logging
 from pathlib import Path
@@ -12,7 +13,7 @@ from ebooklib.utils import get_pages  # type: ignore
 from ...assets.epub import epub_chapter_xhtml, epub_cover_xhtml, epub_style_css
 from ...context import ctx
 from ...dao import Artifact, Chapter, LanguageCode, Novel, Volume
-from ...exceptions import AbortedException, LNException
+from ...exceptions import AbortedException, LNException, OutputSizeLimitError
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +191,7 @@ def make_epub(
     *,
     chapter_ids: Optional[Sequence[str]] = None,
     strict: bool = False,
+    max_output_bytes: Optional[int] = None,
     **kwargs,
 ) -> None:
     out_file = ctx.files.resolve(artifact.output_file)
@@ -427,14 +429,43 @@ def make_epub(
     # Loads now happen inside the writer, which only closes its ZIP on success.
     writer = epub.EpubWriter(str(tmp_file), book)
     writer.process()
+    write_exc: Optional[BaseException] = None
     try:
         writer.write()
+    except OSError as exc:
+        if exc.errno == errno.EFBIG:
+            write_exc = OutputSizeLimitError(max_output_bytes)
+            raise write_exc from exc
+        write_exc = exc
+        raise
+    except BaseException as exc:
+        write_exc = exc
+        raise
     finally:
         archive = getattr(writer, "out", None)
+        close_exc: Optional[BaseException] = None
         if archive is not None:
-            archive.close()
+            try:
+                archive.close()
+            except OSError as exc:
+                if exc.errno == errno.EFBIG:
+                    close_exc = OutputSizeLimitError(max_output_bytes)
+                else:
+                    close_exc = exc
+            except Exception as exc:
+                close_exc = exc
+        if write_exc is not None or close_exc is not None:
+            tmp_file.unlink(missing_ok=True)
+        if close_exc is not None and write_exc is None:
+            raise close_exc
     if signal.is_set():
+        tmp_file.unlink(missing_ok=True)
         raise AbortedException()
+    if max_output_bytes is not None and tmp_file.is_file():
+        actual_size = tmp_file.stat().st_size
+        if actual_size > max_output_bytes:
+            tmp_file.unlink(missing_ok=True)
+            raise OutputSizeLimitError(max_output_bytes, actual_size)
     if strict and expected_manifest is not None:
         if (
             len(actually_bound) != len(expected_manifest)
@@ -445,5 +476,12 @@ def make_epub(
             raise LNException("EPUB output did not bind every requested chapter in order")
     out_file.parent.mkdir(parents=True, exist_ok=True)
     out_file.unlink(True)
-    shutil.move(str(tmp_file), str(out_file))
+    try:
+        shutil.move(str(tmp_file), str(out_file))
+    except OSError as exc:
+        tmp_file.unlink(missing_ok=True)
+        out_file.unlink(missing_ok=True)
+        if exc.errno == errno.EFBIG:
+            raise OutputSizeLimitError(max_output_bytes) from exc
+        raise
     logger.info(f"Created: {out_file}")

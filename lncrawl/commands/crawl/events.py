@@ -2,10 +2,18 @@
 
 import json
 import os
+import signal
 from time import monotonic
-from typing import Optional
+from typing import Mapping, Optional
+
+try:
+    import resource
+except ImportError:  # pragma: no cover - non-POSIX platforms
+    resource = None  # type: ignore[assignment]
 
 from ... import is_workspace
+
+DEFAULT_MAX_OUTPUT_BYTES = 256 << 20
 
 
 class CrawlEvents:
@@ -50,3 +58,47 @@ def is_source_blocked_error(error: BaseException) -> bool:
     if response is not None and type(error).__name__ == "HTTPStatusError":
         return getattr(response, "status_code", None) in (401, 403, 429)
     return False
+
+
+def resolve_output_size_limit(env: Optional[Mapping[str, str]] = None) -> int:
+    """Resolve the effective headless EPUB size ceiling in bytes.
+
+    Honors WORKSPACE_LN_MAX_OUTPUT_BYTES (capped at DEFAULT_MAX_OUTPUT_BYTES)
+    and never exceeds an inherited soft or hard RLIMIT_FSIZE. Independent of
+    whether the WORKSPACE_LN_EVENTS side channel is enabled.
+    """
+    source = os.environ if env is None else env
+    raw = source.get("WORKSPACE_LN_MAX_OUTPUT_BYTES")
+    if raw is None or not raw.strip():
+        budget = DEFAULT_MAX_OUTPUT_BYTES
+    else:
+        budget = int(raw.strip())
+        if budget <= 0:
+            raise ValueError("WORKSPACE_LN_MAX_OUTPUT_BYTES must be positive")
+        budget = min(budget, DEFAULT_MAX_OUTPUT_BYTES)
+
+    if resource is not None and hasattr(resource, "RLIMIT_FSIZE"):
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        if hard != resource.RLIM_INFINITY:
+            budget = min(budget, hard)
+        if soft != resource.RLIM_INFINITY:
+            budget = min(budget, soft)
+    return budget
+
+
+def apply_output_size_limit(limit_bytes: Optional[int] = None) -> int:
+    """Apply the bounded RLIMIT_FSIZE ceiling without ever raising hard limits."""
+    effective = resolve_output_size_limit() if limit_bytes is None else limit_bytes
+    if effective <= 0:
+        raise ValueError("Output size limit must be positive")
+    if hasattr(signal, "SIGXFSZ"):
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    if resource is not None and hasattr(resource, "RLIMIT_FSIZE"):
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        new_hard = effective if hard == resource.RLIM_INFINITY else min(hard, effective)
+        new_soft = min(effective, new_hard)
+        if soft != resource.RLIM_INFINITY:
+            new_soft = min(new_soft, soft)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (new_soft, new_hard))
+        return new_soft
+    return effective

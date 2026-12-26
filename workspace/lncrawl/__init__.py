@@ -5,13 +5,15 @@ is_workspace = True
 
 def main() -> None:
     import logging
-    import os
-    import resource
 
     import typer
 
     from lncrawl.commands.crawl import app as crawl
-    from lncrawl.commands.crawl.events import CrawlEvents, is_source_blocked_error
+    from lncrawl.commands.crawl.events import (
+        CrawlEvents,
+        apply_output_size_limit,
+        is_source_blocked_error,
+    )
     from lncrawl.commands.dev.sources import check_sources
     from lncrawl.context import ctx
 
@@ -31,8 +33,7 @@ def main() -> None:
         ctx.logger.setup()
         ctx.config.load()
 
-    if "WORKSPACE_LN_EVENTS" in os.environ:
-        resource.setrlimit(resource.RLIMIT_FSIZE, (72 << 20, 72 << 20))
+    apply_output_size_limit()
     failed = False
     try:
         app()
