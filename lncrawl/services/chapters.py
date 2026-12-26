@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from itertools import islice
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, NamedTuple, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, NamedTuple, Optional, Sequence
 
 from sqlalchemy.dialects.postgresql import JSONB
 import sqlmodel as sq
@@ -160,9 +160,39 @@ class ChapterService:
             return chapter
 
     def get_many(self, chapter_ids: List[str]) -> List[Chapter]:
+        if not chapter_ids:
+            return []
+        items: List[Chapter] = []
         with ctx.db.session() as sess:
-            items = sess.exec(sq.select(Chapter).where(sq.col(Chapter.id).in_(chapter_ids))).all()
-            return list(items)
+            for offset in range(0, len(chapter_ids), _ID_CHUNK):
+                batch = chapter_ids[offset : offset + _ID_CHUNK]
+                items.extend(
+                    sess.exec(sq.select(Chapter).where(sq.col(Chapter.id).in_(batch))).all()
+                )
+        return items
+
+    def list_by_ids(
+        self,
+        novel_id: str,
+        chapter_ids: Sequence[str],
+        language: Optional[LanguageCode] = None,
+    ) -> List[Chapter]:
+        if not chapter_ids:
+            return []
+        unique_ids = list(dict.fromkeys(chapter_ids))
+        items: List[Chapter] = []
+        with ctx.db.session() as sess:
+            for offset in range(0, len(unique_ids), _ID_CHUNK):
+                batch = unique_ids[offset : offset + _ID_CHUNK]
+                stmt = (
+                    sq.select(Chapter)
+                    .where(Chapter.novel_id == novel_id)
+                    .where(sq.col(Chapter.id).in_(batch))
+                )
+                items.extend(sess.exec(stmt).all())
+        items.sort(key=lambda ch: ch.serial)
+        self._put_translations(items, language)
+        return items
 
     def delete(self, chapter_id: str) -> None:
         with ctx.db.session() as sess:
@@ -383,7 +413,7 @@ class ChapterService:
                             title=wanted[s].title,
                             extra=wanted[s].get_extras(),
                             volume_id=vol_id_map.get(wanted[s].volume),
-                        ).model_dump()
+                        ).model_dump(exclude={"content_file", "is_available"})
                         for s in to_insert
                     ],
                 )
@@ -401,7 +431,7 @@ class ChapterService:
                             is_done=existing[s].is_done,
                             extra={**existing[s].extra, **wanted[s].get_extras()},
                             volume_id=vol_id_map.get(wanted[s].volume),
-                        ).model_dump()
+                        ).model_dump(exclude={"content_file", "is_available"})
                         for s in to_update
                     ],
                 )

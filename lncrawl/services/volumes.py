@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, List, Optional, Sequence
 
 import sqlmodel as sq
 
@@ -58,10 +58,38 @@ class VolumeService:
             return volume
 
     def get_many(self, volume_ids: List[str]) -> List[Volume]:
+        if not volume_ids:
+            return []
+        items: List[Volume] = []
         with ctx.db.session() as sess:
-            stmt = sq.select(Volume).where(sq.col(Volume.id).in_(volume_ids))
-            items = sess.exec(stmt).all()
-            return list(items)
+            for offset in range(0, len(volume_ids), 500):
+                batch = volume_ids[offset : offset + 500]
+                stmt = sq.select(Volume).where(sq.col(Volume.id).in_(batch))
+                items.extend(sess.exec(stmt).all())
+        return items
+
+    def list_by_ids(
+        self,
+        novel_id: str,
+        volume_ids: Sequence[str],
+        language: Optional[LanguageCode] = None,
+    ) -> List[Volume]:
+        if not volume_ids:
+            return []
+        unique_ids = list(dict.fromkeys(volume_ids))
+        items: List[Volume] = []
+        with ctx.db.session() as sess:
+            for offset in range(0, len(unique_ids), 500):
+                batch = unique_ids[offset : offset + 500]
+                stmt = (
+                    sq.select(Volume)
+                    .where(Volume.novel_id == novel_id)
+                    .where(sq.col(Volume.id).in_(batch))
+                )
+                items.extend(sess.exec(stmt).all())
+        items.sort(key=lambda vol: vol.serial)
+        self._put_translations(items, language)
+        return items
 
     def delete(self, volume_id: str, user: User) -> bool:
         if user.role != UserRole.ADMIN:

@@ -42,6 +42,27 @@ class ChapterImageService:
             items = sess.exec(stmt).all()
             return list(items)
 
+    def list_for_chapters(
+        self,
+        novel_id: str,
+        chapter_ids: Sequence[str],
+    ) -> List[ChapterImage]:
+        if not chapter_ids:
+            return []
+        unique_ids = list(dict.fromkeys(chapter_ids))
+        items: List[ChapterImage] = []
+        batch_size = 500
+        with ctx.db.session() as sess:
+            for offset in range(0, len(unique_ids), batch_size):
+                batch = unique_ids[offset : offset + batch_size]
+                stmt = (
+                    sq.select(ChapterImage)
+                    .where(ChapterImage.novel_id == novel_id)
+                    .where(sq.col(ChapterImage.chapter_id).in_(batch))
+                )
+                items.extend(sess.exec(stmt).all())
+        return items
+
     def iter_ids_for_chapters(self, chapter_ids: Sequence[str]) -> Iterator[str]:
         """Read only image IDs in batches below SQLite's legacy parameter limit."""
         if not chapter_ids:

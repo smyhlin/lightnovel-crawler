@@ -2,7 +2,7 @@ from functools import cached_property
 import logging
 import shutil
 from threading import Event
-from typing import Callable, Dict, Optional, Set
+from typing import Callable, Dict, Optional, Sequence, Set
 
 from ... import is_workspace
 from ...context import ctx
@@ -55,6 +55,8 @@ class BinderService:
         language: Optional[LanguageCode] = None,
         volume: Optional[int] = None,
         signal=Event(),
+        chapter_ids: Optional[Sequence[str]] = None,
+        strict: bool = False,
     ) -> Artifact:
         make = archive_maker.get(format)
         if not callable(make):
@@ -83,7 +85,11 @@ class BinderService:
         try:
             shutil.rmtree(working_dir, True)
             working_dir.mkdir(parents=True)
-            make(working_dir, signal=signal, artifact=artifact, epub=epub)
+            extra_kwargs = {}
+            if format == OutputFormat.epub and (chapter_ids is not None or strict):
+                extra_kwargs["chapter_ids"] = chapter_ids
+                extra_kwargs["strict"] = strict
+            make(working_dir, signal=signal, artifact=artifact, epub=epub, **extra_kwargs)
             file = ctx.files.resolve(artifact.output_file)
             if file.is_file():
                 artifact.file_size = file.stat().st_size

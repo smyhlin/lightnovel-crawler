@@ -399,16 +399,27 @@ def crawl(
     else:
         formats = list(format_set)
 
+    from ...exceptions import LNException
+
     artifacts: Dict[OutputFormat, Artifact] = {}
     for fmt in formats:
         with console.status(f"Generating {fmt}..."):
-            artifact = ctx.binder.make_artifact(
-                novel.id,
-                novel.title,
-                format=fmt,
-                user_id=user_id,
-                epub=artifacts.get(OutputFormat.epub),
-            )
+            try:
+                artifact = ctx.binder.make_artifact(
+                    novel.id,
+                    novel.title,
+                    format=fmt,
+                    user_id=user_id,
+                    epub=artifacts.get(OutputFormat.epub),
+                    chapter_ids=tuple(unique_chapters) if is_workspace else None,
+                    strict=is_workspace,
+                )
+            except LNException as exc:
+                if is_workspace:
+                    print(f"[red]Failed to generate [b]{fmt.value}[/b]: {exc}[/red]")
+                    events.send("error", code="invalid_epub")
+                    raise typer.Exit(1) from exc
+                raise
         if artifact.is_available:
             artifacts[fmt] = artifact
             file = ctx.files.resolve(artifact.output_file)

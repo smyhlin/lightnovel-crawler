@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import shutil
 from threading import Event
-from typing import Optional
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from ebooklib import epub  # type: ignore
 from ebooklib.utils import get_pages  # type: ignore
@@ -12,7 +12,7 @@ from ebooklib.utils import get_pages  # type: ignore
 from ...assets.epub import epub_chapter_xhtml, epub_cover_xhtml, epub_style_css
 from ...context import ctx
 from ...dao import Artifact, Chapter, LanguageCode, Novel, Volume
-from ...exceptions import AbortedException
+from ...exceptions import AbortedException, LNException
 
 logger = logging.getLogger(__name__)
 
@@ -101,11 +101,22 @@ def build_volume(volume: Volume) -> epub.EpubHtml:
 
 
 class _ChapterItem(epub.EpubHtml):
-    def __init__(self, chapter: Chapter, content_file: Optional[str], signal: Event) -> None:
+    def __init__(
+        self,
+        chapter: Chapter,
+        content_file: Optional[str],
+        signal: Event,
+        *,
+        strict: bool = False,
+        on_bound: Optional[Callable[[str, int], None]] = None,
+    ) -> None:
         super().__init__(file_name=f"chapter_{chapter.serial:05}.xhtml", title=chapter.title)
+        self._chapter_id = getattr(chapter, "id", "")
         self._serial = chapter.serial
         self._content_file = content_file
         self._signal = signal
+        self._strict = strict
+        self._on_bound = on_bound
         self._page_markers = b"<div></div>"
         self.add_link(href=STYLE_FILE_NAME, rel="stylesheet", type="text/css")
 
@@ -133,9 +144,21 @@ class _ChapterItem(epub.EpubHtml):
         return super().get_body_content() if self.content else self._page_markers
 
     def _load_body(self) -> str:
-        text = ctx.files.load_text(self._content_file) if self._content_file else ""
-        if not text:
-            text = "<p><em>No content available</em></p>"
+        if self._strict:
+            if not self._content_file:
+                raise LNException(f"Missing content file for chapter {self._serial}")
+            try:
+                text = ctx.files.load_text(self._content_file)
+            except OSError as exc:
+                raise LNException(f"Failed to read content for chapter {self._serial}") from exc
+            if not text or not text.strip():
+                raise LNException(f"Empty content for chapter {self._serial}")
+            if self._on_bound is not None:
+                self._on_bound(self._chapter_id, self._serial)
+        else:
+            text = ctx.files.load_text(self._content_file) if self._content_file else ""
+            if not text:
+                text = "<p><em>No content available</em></p>"
         return RE_WHITESPACE.sub(
             "",
             f"""
@@ -160,7 +183,15 @@ class _ImageItem(epub.EpubImage):
         return ctx.files.load(self._image_file)
 
 
-def make_epub(working_dir: Path, artifact: Artifact, signal=Event(), **kwargs) -> None:
+def make_epub(
+    working_dir: Path,
+    artifact: Artifact,
+    signal=Event(),
+    *,
+    chapter_ids: Optional[Sequence[str]] = None,
+    strict: bool = False,
+    **kwargs,
+) -> None:
     out_file = ctx.files.resolve(artifact.output_file)
     tmp_file = working_dir / out_file.name
 
@@ -236,42 +267,142 @@ def make_epub(working_dir: Path, artifact: Artifact, signal=Event(), **kwargs) -
     # add volumes and chapters pages
     if signal.is_set():
         raise AbortedException()
-    if artifact.volume is not None:
-        volumes = [ctx.volumes.find_translated(artifact.novel_id, artifact.volume, language)]
-    else:
-        volumes = ctx.volumes.list(artifact.novel_id, language)
-    for volume in volumes:
-        if signal.is_set():
-            raise AbortedException()
 
-        volume_contents = []
-        for chapter in ctx.chapters.list(volume_id=volume.id, language=language):
+    expected_manifest: Optional[Tuple[str, ...]] = None
+    expected_bound_order: List[Tuple[str, int]] = []
+    actually_bound: List[Tuple[str, int]] = []
+    bound_chapter_ids: List[str] = []
+
+    def record_bound(chapter_id: str, serial: int) -> None:
+        actually_bound.append((chapter_id, serial))
+
+    def resolve_content_file(chapter: Chapter) -> Optional[str]:
+        if language:
+            translated = ctx.chapters.get_chapter_translation(chapter, language)
+            return translated.content_file if translated and translated.is_available else None
+        return chapter.content_file
+
+    if chapter_ids is not None:
+        expected_manifest = tuple(dict.fromkeys(chapter_ids))
+        if strict and not expected_manifest:
+            raise LNException("No chapters selected for EPUB")
+
+        selected_rows = ctx.chapters.list_by_ids(
+            artifact.novel_id, expected_manifest, language=language
+        )
+        if strict:
+            found_ids = {ch.id for ch in selected_rows}
+            if len(selected_rows) != len(expected_manifest) or found_ids != set(expected_manifest):
+                raise LNException("Selected chapters missing from catalog")
+
+        chapters_by_volume: Dict[Optional[str], List[Chapter]] = {}
+        for chapter in selected_rows:
             if signal.is_set():
                 raise AbortedException()
             if not chapter.is_available:
+                if strict:
+                    raise LNException(f"Missing content for chapter {chapter.serial}")
+                continue
+            chapters_by_volume.setdefault(chapter.volume_id, []).append(chapter)
+
+        referenced_volume_ids = [vid for vid in chapters_by_volume if vid is not None]
+        volumes = ctx.volumes.list_by_ids(
+            artifact.novel_id, referenced_volume_ids, language=language
+        )
+        if artifact.volume is not None:
+            volumes = [vol for vol in volumes if vol.serial == artifact.volume]
+
+        if strict and len(volumes) != len(referenced_volume_ids):
+            raise LNException("Selected chapter volume metadata missing")
+
+        for volume in volumes:
+            if signal.is_set():
+                raise AbortedException()
+            vol_chapters = chapters_by_volume.get(volume.id, [])
+            if not vol_chapters:
+                continue
+            volume_contents = []
+            for chapter in vol_chapters:
+                if signal.is_set():
+                    raise AbortedException()
+                content_file = resolve_content_file(chapter)
+                expected_bound_order.append((chapter.id, chapter.serial))
+                bound_chapter_ids.append(chapter.id)
+                volume_contents.append(
+                    _ChapterItem(
+                        chapter,
+                        content_file,
+                        signal,
+                        strict=strict,
+                        on_bound=record_bound if strict else None,
+                    )
+                )
+
+            volume_item = build_volume(volume)
+            book.add_item(volume_item)
+            spine.append(volume_item)
+            for chapter_item in volume_contents:
+                book.add_item(chapter_item)
+                spine.append(chapter_item)
+
+            volume_section = epub.Section(volume.title, href=volume_item.file_name)
+            toc.append([volume_section, volume_contents])
+
+        unassigned = chapters_by_volume.get(None, [])
+        if unassigned and artifact.volume is None:
+            for chapter in unassigned:
+                if signal.is_set():
+                    raise AbortedException()
+                content_file = resolve_content_file(chapter)
+                expected_bound_order.append((chapter.id, chapter.serial))
+                bound_chapter_ids.append(chapter.id)
+                chapter_item = _ChapterItem(
+                    chapter,
+                    content_file,
+                    signal,
+                    strict=strict,
+                    on_bound=record_bound if strict else None,
+                )
+                book.add_item(chapter_item)
+                spine.append(chapter_item)
+                toc.append(chapter_item)
+
+        if strict and (
+            len(expected_bound_order) != len(expected_manifest)
+            or {cid for cid, _ in expected_bound_order} != set(expected_manifest)
+        ):
+            raise LNException("Bound chapters do not match requested selection")
+    else:
+        if artifact.volume is not None:
+            volumes = [ctx.volumes.find_translated(artifact.novel_id, artifact.volume, language)]
+        else:
+            volumes = ctx.volumes.list(artifact.novel_id, language)
+        for volume in volumes:
+            if signal.is_set():
+                raise AbortedException()
+
+            volume_contents = []
+            for chapter in ctx.chapters.list(volume_id=volume.id, language=language):
+                if signal.is_set():
+                    raise AbortedException()
+                if not chapter.is_available:
+                    continue
+
+                content_file = resolve_content_file(chapter)
+                volume_contents.append(_ChapterItem(chapter, content_file, signal))
+
+            if not volume_contents:
                 continue
 
-            if language:
-                translated = ctx.chapters.get_chapter_translation(chapter, language)
-                content_file = (
-                    translated.content_file if translated and translated.is_available else None
-                )
-            else:
-                content_file = chapter.content_file
-            volume_contents.append(_ChapterItem(chapter, content_file, signal))
+            volume_item = build_volume(volume)
+            book.add_item(volume_item)
+            spine.append(volume_item)
+            for chapter_item in volume_contents:
+                book.add_item(chapter_item)
+                spine.append(chapter_item)
 
-        if not volume_contents:
-            continue
-
-        volume_item = build_volume(volume)
-        book.add_item(volume_item)
-        spine.append(volume_item)
-        for chapter_item in volume_contents:
-            book.add_item(chapter_item)
-            spine.append(chapter_item)
-
-        volume_section = epub.Section(volume.title, href=volume_item.file_name)
-        toc.append([volume_section, volume_contents])
+            volume_section = epub.Section(volume.title, href=volume_item.file_name)
+            toc.append([volume_section, volume_contents])
 
     # provide table of contents
     book.toc = toc
@@ -282,7 +413,11 @@ def make_epub(working_dir: Path, artifact: Artifact, signal=Event(), **kwargs) -
     # add images
     if signal.is_set():
         raise AbortedException()
-    for image in ctx.images.list(novel_id=artifact.novel_id):
+    if chapter_ids is not None:
+        images = ctx.images.list_for_chapters(artifact.novel_id, bound_chapter_ids)
+    else:
+        images = ctx.images.list(novel_id=artifact.novel_id)
+    for image in images:
         if signal.is_set():
             raise AbortedException()
         if not image.is_available:
@@ -300,6 +435,14 @@ def make_epub(working_dir: Path, artifact: Artifact, signal=Event(), **kwargs) -
             archive.close()
     if signal.is_set():
         raise AbortedException()
+    if strict and expected_manifest is not None:
+        if (
+            len(actually_bound) != len(expected_manifest)
+            or actually_bound != expected_bound_order
+            or {cid for cid, _ in actually_bound} != set(expected_manifest)
+        ):
+            tmp_file.unlink(missing_ok=True)
+            raise LNException("EPUB output did not bind every requested chapter in order")
     out_file.parent.mkdir(parents=True, exist_ok=True)
     out_file.unlink(True)
     shutil.move(str(tmp_file), str(out_file))
