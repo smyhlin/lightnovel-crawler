@@ -23,13 +23,10 @@ class SoupTemplate(CrawlerTemplate):
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
-        if (
-            "can_search" not in cls.__dict__
-            and (
-                "build_search_url" in cls.__dict__
-                or "select_search_items" in cls.__dict__
-                or bool(cls.__dict__.get("search_item_list_selector"))
-            )
+        if "can_search" not in cls.__dict__ and (
+            "build_search_url" in cls.__dict__
+            or "select_search_items" in cls.__dict__
+            or bool(cls.__dict__.get("search_item_list_selector"))
         ):
             cls.can_search = True
 
@@ -259,12 +256,15 @@ class SoupTemplate(CrawlerTemplate):
         else:
             chapter_tags = self.select_chapter_tags(tag, novel, volume)
 
+        parsed: list[Chapter] = []
+        base_id = len(novel.chapters)
         for chapter_tag in chapter_tags:
-            chapter_id = len(novel.chapters) + 1
+            chapter_id = base_id + len(parsed) + 1
             chapter = self.parse_chapter_item(chapter_tag, chapter_id)
             if volume is not None:
                 chapter.volume = volume.id
-            novel.chapters.append(chapter)
+            parsed.append(chapter)
+        novel.chapters.extend(parsed)
 
     def select_chapter_tags(
         self, tag: PageSoup, novel: Novel, volume: Optional[Volume] = None

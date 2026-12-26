@@ -1,5 +1,6 @@
+from contextlib import closing
 import re
-from typing import Iterable, Optional
+from typing import Iterable, Optional, Set
 
 from ..core import Chapter, Novel, PageSoup, SoupTemplate, Volume
 from ..exceptions import LNException
@@ -78,29 +79,58 @@ class NovelPubTemplate(SoupTemplate):
         volume: Optional[Volume] = None,
     ) -> Iterable[PageSoup]:
         chapter_list_url = f"{novel.url.strip('/')}/chapters"
-        tag = self.scraper.get_soup(chapter_list_url)
-
-        # get the results from first page
-        yield from tag.select(self.chapter_list_selector)
+        first_page = self.scraper.get_soup(chapter_list_url)
+        if first_page is None:
+            raise LNException("Missing chapter list page 1")
 
         # get the total number of pages
         page_count = 1
-        for a in tag.select(self.chapter_list_pagination_selector):
+        for a in first_page.select(self.chapter_list_pagination_selector):
             match = digit_regex.search(str(a["href"]))
             v = int(match.group(1)) if match else 0
             page_count = max(page_count, v)
 
-        # get the results from 2nd page to last page
-        futures = [
-            self.taskman.submit_task(
+        seen_urls: Set[str] = set()
+
+        def emit_page(
+            page_no: int, page_soup: Optional[PageSoup], page_url: str
+        ) -> Iterable[PageSoup]:
+            if page_soup is None:
+                raise LNException(f"Missing chapter list page {page_no}")
+            links = page_soup.select(self.chapter_list_selector)
+            if not links:
+                if page_no == 1 and page_count == 1:
+                    return
+                raise LNException(f"Chapter list page {page_no} is empty")
+            page_urls: list[str] = []
+            for link in links:
+                href = link.get_attr("href")
+                chapter_url = self.absolute_url(href, page_url=page_url) if href else ""
+                if not chapter_url:
+                    raise LNException(f"Invalid chapter URL on page {page_no}")
+                if chapter_url in seen_urls or chapter_url in page_urls:
+                    raise LNException(f"Chapter list page {page_no} repeated chapters")
+                page_urls.append(chapter_url)
+            seen_urls.update(page_urls)
+            yield from links
+
+        yield from emit_page(1, first_page, chapter_list_url)
+
+        if page_count <= 1:
+            return
+
+        fetched = self.taskman.resolve_ordered_bounded(
+            list(range(2, page_count + 1)),
+            lambda p: self.taskman.submit_task(
                 self.scraper.get_soup,
                 f"{chapter_list_url}/page-{p}",
-            )
-            for p in range(2, page_count + 1)
-        ]
-        for page in self.taskman.resolve(futures, desc="TOC", unit="page"):
-            if page is not None:
-                yield from page.select(self.chapter_list_selector)
+            ),
+            desc="TOC",
+            unit="page",
+        )
+        with closing(fetched):
+            for page_no, page in fetched:
+                yield from emit_page(page_no, page, f"{chapter_list_url}/page-{page_no}")
 
     def parse_chapter_title(self, soup: PageSoup, chapter: Chapter) -> None:
         chapter.title = soup.get("title") or soup.text
