@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed, wait
 from queue import Empty, SimpleQueue
-from threading import Event, Lock, Semaphore, Thread
+from threading import Condition, Event, Lock, Semaphore, Thread
 from typing import (
     Any,
     Callable,
@@ -20,6 +21,7 @@ from typing import (
 from tqdm import tqdm
 
 from ..context import ctx
+from ..exceptions import AbortedException
 
 T = TypeVar("T")
 R = TypeVar("R")
@@ -333,6 +335,108 @@ class TaskManager:
                         wait(active)
                 except Exception as exc:
                     cleanup_errors.append(exc)
+            try:
+                bar.close()
+            except Exception as exc:
+                cleanup_errors.append(exc)
+            if cleanup_errors:
+                if original_exc is not None:
+                    for err in cleanup_errors:
+                        ctx.logger.debug("Suppressed cleanup error after failure: %r", err)
+                else:
+                    raise cleanup_errors[0]
+
+    def resolve_ordered_bounded(
+        self,
+        items: Sequence[T],
+        submit: Callable[[T], Future[R]],
+        *,
+        desc: str,
+        unit: str,
+        window: Optional[int] = None,
+        signal: Optional[Event] = None,
+    ) -> Generator[Tuple[T, R], None, None]:
+        """Yield (item, result) in input order while bounding pending + unconsumed completions."""
+        if not items:
+            return
+
+        stop_signal = signal or self.signal
+        max_in_flight = max(1, window if window is not None else 2 * self.workers)
+        in_flight: deque[Tuple[T, Future[R]]] = deque()
+        remaining = iter(items)
+        ready = Condition()
+        in_flight_lock = Lock()
+        failed_early = False
+
+        def on_done(fut: Future[R]) -> None:
+            nonlocal failed_early
+            if not fut.cancelled() and fut.exception() is not None:
+                failed_early = True
+                with in_flight_lock:
+                    seen_fut = False
+                    to_cancel = []
+                    for _, f in in_flight:
+                        if f is fut:
+                            seen_fut = True
+                            continue
+                        if seen_fut and not f.done():
+                            to_cancel.append(f)
+                for f in to_cancel:
+                    f.cancel()
+            with ready:
+                ready.notify_all()
+
+        def refill() -> None:
+            while len(in_flight) < max_in_flight and not stop_signal.is_set() and not failed_early:
+                try:
+                    item = next(remaining)
+                except StopIteration:
+                    break
+                future = submit(item)
+                with in_flight_lock:
+                    in_flight.append((item, future))
+                future.add_done_callback(on_done)
+
+        bar = self.progress_bar(total=len(items), desc=desc, unit=unit)
+        original_exc: Optional[BaseException] = None
+        try:
+            refill()
+            while in_flight:
+                if stop_signal.is_set():
+                    raise AbortedException()
+                item, future = in_flight[0]
+                while not future.done():
+                    if stop_signal.is_set():
+                        raise AbortedException()
+                    with ready:
+                        if not future.done():
+                            ready.wait(timeout=0.25)
+                if stop_signal.is_set():
+                    raise AbortedException()
+                with in_flight_lock:
+                    in_flight.popleft()
+                result = future.result()
+                del future
+                try:
+                    yield item, result
+                finally:
+                    del result
+                    bar.update()
+                refill()
+        except BaseException as exc:
+            original_exc = exc
+            if isinstance(exc, KeyboardInterrupt):
+                stop_signal.set()
+            raise
+        finally:
+            with in_flight_lock:
+                leftover = [f for _, f in in_flight]
+                in_flight.clear()
+            cleanup_errors: List[Exception] = []
+            try:
+                self.cancel_futures(leftover)
+            except Exception as exc:
+                cleanup_errors.append(exc)
             try:
                 bar.close()
             except Exception as exc:

@@ -1,3 +1,4 @@
+from contextlib import closing
 import re
 from typing import Iterable, Optional
 from urllib.parse import urlencode, urljoin, urlsplit
@@ -165,35 +166,80 @@ class FreewebnovelCrawler(SoupTemplate):
                 total_pages = (total_chapters + page_size - 1) // page_size
                 current_page = 0
 
-        futures = {
-            page: self.taskman.submit_task(
-                self.scraper.get,
-                url=f"{endpoint}?{urlencode(dict(params, page=page, pageSize=page_size))}",
-            )
-            for page in range(1, total_pages + 1)
-            if page != current_page or not rendered
-        }
         seen = set()
-        for page in range(1, total_pages + 1):
-            if page in futures:
-                data = futures[page].result().json()
-                if (
-                    data.get("code", 200) != 200
-                    or not data.get("html")
-                    or int(data.get("page", page)) != page
-                    or int(data.get("pageSize", page_size)) != page_size
-                ):
-                    raise LNException(f"Failed to fetch chapter list page {page}")
-                links = self.scraper.make_soup(data["html"]).select("a[href]")
-            else:
-                links = rendered
+
+        def emit_links(page: int, links: list[PageSoup]) -> Iterable[PageSoup]:
             if not links:
                 raise LNException(f"Chapter list page {page} is empty")
+            added = 0
             for link in links:
                 href = link.get_attr("href")
                 if href not in seen:
                     seen.add(href)
+                    added += 1
                     yield link
+            if added == 0 and not total_chapters:
+                raise LNException(f"Chapter list page {page} repeated chapters")
+
+        def parse_page_response(page: int, response) -> list[PageSoup]:
+            try:
+                try:
+                    data = response.json()
+                except Exception as exc:
+                    raise LNException(f"Malformed chapter list page {page}") from exc
+            finally:
+                close = getattr(response, "close", None)
+                if callable(close):
+                    close()
+            if (
+                not isinstance(data, dict)
+                or data.get("code", 200) != 200
+                or not data.get("html")
+                or int(data.get("page", page)) != page
+                or int(data.get("pageSize", page_size)) != page_size
+            ):
+                raise LNException(f"Failed to fetch chapter list page {page}")
+            if (data.get("totalPage") is not None and int(data["totalPage"]) != total_pages) or (
+                total_chapters
+                and data.get("totalChapters") is not None
+                and int(data["totalChapters"]) != total_chapters
+            ):
+                raise LNException(f"Chapter list pagination changed at page {page}")
+            html = data["html"]
+            del data
+            return self.scraper.make_soup(html).select("a[href]")
+
+        has_rendered = bool(rendered) and 1 <= current_page <= total_pages
+        pages_to_fetch = [
+            page
+            for page in range(1, total_pages + 1)
+            if not (has_rendered and page == current_page)
+        ]
+
+        if has_rendered and current_page == 1:
+            yield from emit_links(1, rendered)
+
+        fetched = self.taskman.resolve_ordered_bounded(
+            pages_to_fetch,
+            lambda page: self.taskman.submit_task(
+                self.scraper.get,
+                url=f"{endpoint}?{urlencode(dict(params, page=page, pageSize=page_size))}",
+            ),
+            desc="TOC",
+            unit="page",
+        )
+        emitted_rendered = has_rendered and current_page == 1
+        with closing(fetched):
+            for page, response in fetched:
+                if has_rendered and not emitted_rendered and page > current_page:
+                    yield from emit_links(current_page, rendered)
+                    emitted_rendered = True
+                links = parse_page_response(page, response)
+                del response
+                yield from emit_links(page, links)
+                del links
+        if has_rendered and not emitted_rendered:
+            yield from emit_links(current_page, rendered)
 
         if len(seen) < total_chapters:
             raise LNException(f"Incomplete chapter list: got {len(seen)} of {total_chapters}")

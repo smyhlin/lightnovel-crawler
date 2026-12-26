@@ -370,3 +370,104 @@ finally:
     assert "placeholder" not in first["body"]
     for other in results[1:]:
         assert other == first
+
+
+def test_ranobes_bounded_toc_caps_inflight_when_oldest_page_is_delayed(crawler):
+    from threading import Event, Lock, Thread
+    import time
+
+    crawler.taskman.init_executor(2)  # window = 4
+    total_pages = 15
+    novel = Novel(url=_BOOK)
+    book = PageSoup.create(
+        f'<div class="r-fullstory-chapters-foot"><a href="{_TOC}">Contents</a></div>'
+    )
+
+    oldest_started = Event()
+    release_oldest = Event()
+    lock = Lock()
+    requested_pages = []
+    completed_out_of_order = []
+
+    def fake_get_soup(url):
+        p = int(url.rstrip("/").split("/")[-1]) if "/page/" in url else 1
+        with lock:
+            requested_pages.append(p)
+        if p == total_pages:
+            oldest_started.set()
+            assert release_oldest.wait(timeout=5)
+        elif p in (total_pages - 1, total_pages - 2):
+            with lock:
+                completed_out_of_order.append(p)
+        base = (total_pages - p) * 2
+        return _toc(
+            (f"Chapter {base + 2}", f"/the-story-42/{base + 2}.html"),
+            (f"Chapter {base + 1}", f"/the-story-42/{base + 1}.html"),
+            page_count=total_pages,
+        )
+
+    def releaser():
+        assert oldest_started.wait(timeout=5)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with lock:
+                if (total_pages - 1) in completed_out_of_order:
+                    break
+            time.sleep(0.01)
+        # Page 1 (initial) + at most 4 pages in window (15, 14, 13, 12) = at most 5 requests so far.
+        with lock:
+            assert len(requested_pages) <= 5, f"exceeded window: {requested_pages}"
+        release_oldest.set()
+
+    t = Thread(target=releaser, daemon=True)
+    t.start()
+    try:
+        with patch.object(crawler.scraper, "get_soup", side_effect=fake_get_soup):
+            crawler.parse_chapter_list(book, novel)
+        t.join(timeout=5)
+        assert requested_pages.count(1) == 1
+        assert len(requested_pages) == total_pages
+        assert [(c.id, c.title) for c in novel.chapters] == [
+            (i, f"Chapter {i}") for i in range(1, total_pages * 2 + 1)
+        ]
+    finally:
+        release_oldest.set()
+
+
+@pytest.mark.parametrize("mode", ["drift", "malformed", "duplicate", "cancel"])
+def test_ranobes_bounded_toc_stops_on_drift_malformed_duplicate_or_cancel(crawler, mode):
+    from lncrawl.exceptions import AbortedException
+
+    crawler.taskman.init_executor(1)  # window = 2
+    total_pages = 15
+    novel = Novel(url=_BOOK)
+    book = PageSoup.create(
+        f'<div class="r-fullstory-chapters-foot"><a href="{_TOC}">Contents</a></div>'
+    )
+    requested = []
+
+    def fake_get_soup(url):
+        p = int(url.rstrip("/").split("/")[-1]) if "/page/" in url else 1
+        requested.append(p)
+        if p == 1:
+            return _toc(("Chapter 30", "/the-story-42/30.html"), page_count=total_pages)
+        if mode == "drift" and p == total_pages:
+            return _toc(("Chapter 1", "/the-story-42/1.html"), page_count=total_pages + 1)
+        if mode == "malformed" and p == total_pages:
+            return PageSoup.create("<script>window.__DATA__ = {bad json;</script>")
+        if mode == "duplicate" and p == total_pages - 1:
+            return _toc(("Chapter 1", "/the-story-42/1.html"), page_count=total_pages)
+        if mode == "cancel" and p == total_pages:
+            crawler.taskman.signal.set()
+        base = (total_pages - p) * 2 + 1
+        return _toc((f"Chapter {base}", f"/the-story-42/{base}.html"), page_count=total_pages)
+
+    with patch.object(crawler.scraper, "get_soup", side_effect=fake_get_soup):
+        if mode == "cancel":
+            with pytest.raises(AbortedException):
+                crawler.parse_chapter_list(book, novel)
+        else:
+            with pytest.raises(LNException):
+                crawler.parse_chapter_list(book, novel)
+    assert not novel.chapters
+    assert len(requested) <= 5

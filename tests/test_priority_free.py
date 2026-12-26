@@ -274,3 +274,164 @@ def test_chapter_removes_ads_without_losing_story(container):
         assert "Chapter 1" not in chapter.body
     finally:
         crawler.close()
+
+
+def test_bounded_toc_caps_inflight_when_earliest_page_is_delayed():
+    from threading import Event, Lock
+
+    crawler = FreewebnovelCrawler(origin="https://freewebnovel.net/")
+    crawler.taskman.init_executor(2)  # window = 4
+    novel = Novel(url="https://freewebnovel.net/a.html")
+    total_pages = 20
+    landing = PageSoup.create(
+        f'<div id="list-chapter" data-novel-id="42" data-current-page="1" '
+        f'data-page-size="2" data-total-page="{total_pages}" '
+        f'data-total-chapters="{total_pages * 2}" data-list-url="/ajax-chapter-list"></div>'
+        '<ul id="idData">' + _chapter(1, "/a") + _chapter(2, "/a") + "</ul>"
+    )
+
+    page2_started = Event()
+    release_page2 = Event()
+    lock = Lock()
+    submitted_pages = []
+    inflight = set()
+    max_inflight = 0
+    out_of_order_done = []
+
+    def fake_get(url):
+        p = int(parse_qs(urlsplit(url).query)["page"][0])
+        if p == 2:
+            page2_started.set()
+            assert release_page2.wait(timeout=5)
+        else:
+            if p in (3, 4, 5):
+                out_of_order_done.append(p)
+        c1, c2 = 2 * p - 1, 2 * p
+        return _Response(
+            {
+                "code": 200,
+                "page": p,
+                "pageSize": 2,
+                "html": _chapter(c1, "/a") + _chapter(c2, "/a"),
+            }
+        )
+
+    orig_submit = crawler.taskman.submit_task
+
+    def tracking_submit(fn, *args, **kwargs):
+        nonlocal max_inflight
+        p = int(parse_qs(urlsplit(kwargs["url"]).query)["page"][0])
+        with lock:
+            submitted_pages.append(p)
+            inflight.add(p)
+            max_inflight = max(max_inflight, len(inflight))
+        return orig_submit(fn, *args, **kwargs)
+
+    # Release page 2 only after pages 3..5 have had a chance to finish out of order.
+    from threading import Thread
+
+    def releaser():
+        assert page2_started.wait(timeout=5)
+        # Wait until initial window (pages 2, 3, 4, 5) is filled and page 3 completes.
+        import time
+
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with lock:
+                if len(submitted_pages) >= 4 and 3 in out_of_order_done:
+                    break
+            time.sleep(0.01)
+        # While page 2 is still blocked, no page beyond the 4-entry window may be scheduled!
+        with lock:
+            assert submitted_pages == [2, 3, 4, 5]
+        release_page2.set()
+
+    t = Thread(target=releaser, daemon=True)
+    t.start()
+    try:
+        with (
+            patch.object(crawler.scraper, "get", side_effect=fake_get),
+            patch.object(crawler.taskman, "submit_task", side_effect=tracking_submit),
+        ):
+            chapters = []
+            for n, tag in enumerate(crawler.select_chapter_tags(landing, novel), 1):
+                # Mark page consumed once its second chapter is yielded (or track via submit window)
+                chapters.append(crawler.parse_chapter_item(tag, n))
+                if n > 2 and n % 2 == 0:
+                    with lock:
+                        inflight.discard(n // 2)
+        t.join(timeout=5)
+        assert max_inflight <= 4
+        assert len(submitted_pages) == total_pages - 1  # landing page 1 never re-fetched
+        assert [c.title for c in chapters] == [
+            f"Chapter {i}" for i in range(1, total_pages * 2 + 1)
+        ]
+    finally:
+        release_page2.set()
+        crawler.close()
+
+
+@pytest.mark.parametrize(
+    "mode,match",
+    [
+        ("malformed", "Malformed chapter list page 2"),
+        ("drift", "pagination changed at page 2"),
+        ("duplicate", "repeated chapters"),
+        ("cancel", ""),
+    ],
+)
+def test_bounded_toc_stops_scheduling_on_errors_drift_duplicates_or_cancel(mode, match):
+    from lncrawl.exceptions import AbortedException
+
+    crawler = FreewebnovelCrawler(origin="https://freewebnovel.net/")
+    crawler.taskman.init_executor(1)  # window = 2
+    novel = Novel(url="https://freewebnovel.net/a.html")
+    total_chapters = 0 if mode == "duplicate" else 40
+    landing = PageSoup.create(
+        f'<div id="list-chapter" data-novel-id="42" data-current-page="1" '
+        f'data-page-size="2" data-total-page="20" '
+        f'data-total-chapters="{total_chapters}" data-list-url="/ajax-chapter-list"></div>'
+        '<ul id="idData">' + _chapter(1, "/a") + _chapter(2, "/a") + "</ul>"
+    )
+    requested = []
+
+    class _BadResp:
+        def json(self):
+            raise ValueError("not json")
+
+    def fake_get(url):
+        p = int(parse_qs(urlsplit(url).query)["page"][0])
+        requested.append(p)
+        if mode == "malformed" and p == 2:
+            return _BadResp()
+        if mode == "drift" and p == 2:
+            return _Response(
+                {"code": 200, "page": 2, "pageSize": 2, "totalPage": 21, "html": _chapter(3, "/a")}
+            )
+        if mode == "duplicate" and p == 2:
+            return _Response(
+                {
+                    "code": 200,
+                    "page": 2,
+                    "pageSize": 2,
+                    "html": _chapter(1, "/a") + _chapter(2, "/a"),
+                }
+            )
+        if mode == "cancel" and p == 2:
+            crawler.taskman.signal.set()
+        return _Response({"code": 200, "page": p, "pageSize": 2, "html": _chapter(2 * p - 1, "/a")})
+
+    try:
+        with (
+            patch.object(crawler.scraper, "get", side_effect=fake_get),
+            patch.object(crawler.taskman, "submit_task", side_effect=_immediate_task),
+        ):
+            if mode == "cancel":
+                with pytest.raises(AbortedException):
+                    list(crawler.select_chapter_tags(landing, novel))
+            else:
+                with pytest.raises(LNException, match=match):
+                    list(crawler.select_chapter_tags(landing, novel))
+        assert len(requested) <= 3  # stopped scheduling well before page 20
+    finally:
+        crawler.close()

@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 import re
 from typing import Any, Iterable, Optional
@@ -203,62 +204,80 @@ class RanobeLibCrawler(SoupTemplate):
                 toc_url = urljoin(url, toc_path)
                 break
 
-        _, toc_url, first = self._load_toc_page(1, toc_url)
-        page_count = first.get("pages_count")
+        _, toc_url, page_count, first_rows = self._load_toc_page(1, toc_url)
         if type(page_count) is not int or page_count < 1:
             raise LNException(f"Missing Ranobes chapter page count at {toc_url}")
 
         toc_url = urljoin(toc_url, toc_path)
-        pages = {1: (toc_url, first["chapters"])}
-        futures = [
-            self.taskman.submit_task(self._load_toc_page, number, f"{toc_url}page/{number}/")
-            for number in range(2, page_count + 1)
-        ]
-        for number, url, data in self.taskman.resolve(
-            futures, desc="Chapters", unit="page", fail_fast=True
-        ):
-            if data.get("pages_count", page_count) != page_count:
-                raise LNException(f"Ranobes chapter pagination changed at {url}")
-            pages[number] = (url, data["chapters"])
-        if len(pages) != page_count:
-            raise LNException("Incomplete Ranobes chapter list")
+        chapters: list[Chapter] = []
+        seen: set[str] = set()
+        consumed_pages = 0
 
-        # Both the pages and their contents run newest-first, independent of request order.
-        chapters = []
-        seen = set()
-        for number in range(page_count, 0, -1):
-            url, rows = pages[number]
+        def append_rows(url: str, rows: list[dict[str, Any]]) -> None:
             for row in reversed(rows):
-                title = row["title"].strip()
-                chapter_url = _https_url(url, row["link"])
+                if not isinstance(row, dict):
+                    raise LNException(f"Invalid Ranobes chapter at {url}")
+                title = str(row.get("title") or "").strip()
+                chapter_url = _https_url(url, row.get("link"))
                 if not title or not chapter_url:
                     raise LNException(f"Invalid Ranobes chapter at {url}")
                 if chapter_url in seen:
                     raise LNException(f"Ranobes repeated a chapter at {url}")
                 seen.add(chapter_url)
                 chapters.append(Chapter(id=len(chapters) + 1, title=title, url=chapter_url))
+
+        # Both the pages and their contents run newest-first: drain pages from oldest
+        # (page_count) down to 2 in bounded reading order, then finish with page 1.
+        remaining_pages = list(range(page_count, 1, -1))
+        fetched = self.taskman.resolve_ordered_bounded(
+            remaining_pages,
+            lambda number: self.taskman.submit_task(
+                self._load_toc_page, number, f"{toc_url}page/{number}/"
+            ),
+            desc="Chapters",
+            unit="page",
+        )
+        with closing(fetched):
+            for _expected, (_, url, reported_count, rows) in fetched:
+                if reported_count is not None and reported_count != page_count:
+                    raise LNException(f"Ranobes chapter pagination changed at {url}")
+                append_rows(url, rows)
+                consumed_pages += 1
+
+        append_rows(toc_url, first_rows)
+        consumed_pages += 1
+        if consumed_pages != page_count:
+            raise LNException("Incomplete Ranobes chapter list")
+
         novel.chapters = chapters
         novel.chapters_count = len(chapters)
         novel.latest_chapter = chapters[-1].title
 
-    def _load_toc_page(self, number: int, url: str) -> tuple[int, str, dict]:
+    def _load_toc_page(
+        self, number: int, url: str
+    ) -> tuple[int, str, Optional[int], list[dict[str, Any]]]:
         soup = self.scraper.get_soup(url)
-        if number == 1:
-            final_url = _https_url(url, self.scraper.last_url)
-            if urlsplit(final_url).path.rstrip("/") == urlsplit(url).path.rstrip("/"):
-                url = final_url
-        for script in soup.select("script"):
-            text = script.text
-            if match := _ASSIGNMENT.search(text):
-                try:
-                    data, _ = json.JSONDecoder().raw_decode(text, match.end())
-                except json.JSONDecodeError as exc:
-                    raise LNException(f"Invalid Ranobes chapter data at {url}") from exc
-                chapters = data.get("chapters")
-                if isinstance(chapters, list) and chapters:
-                    return number, url, data
-                break
-        raise LNException(f"No Ranobes chapter data at {url}")
+        try:
+            if number == 1:
+                final_url = _https_url(url, self.scraper.last_url)
+                if urlsplit(final_url).path.rstrip("/") == urlsplit(url).path.rstrip("/"):
+                    url = final_url
+            for script in soup.select("script"):
+                text = script.text
+                if match := _ASSIGNMENT.search(text):
+                    try:
+                        data, _ = json.JSONDecoder().raw_decode(text, match.end())
+                    except json.JSONDecodeError as exc:
+                        raise LNException(f"Invalid Ranobes chapter data at {url}") from exc
+                    if not isinstance(data, dict):
+                        raise LNException(f"Invalid Ranobes chapter data at {url}")
+                    chapters = data.get("chapters")
+                    if isinstance(chapters, list) and chapters:
+                        return number, url, data.get("pages_count"), chapters
+                    break
+            raise LNException(f"No Ranobes chapter data at {url}")
+        finally:
+            soup.decompose()
 
     def parse_chapter_body(self, soup: PageSoup, chapter: Chapter) -> None:
         for image in soup.select("img"):
