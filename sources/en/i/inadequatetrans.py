@@ -57,4 +57,6 @@ class InadequateTranslations(LegacyCrawler):
             if para:
                 body.append(para)
 
+        if not body:
+            return ""
         return "<p>%s</p>" % "</p><p>".join(body)

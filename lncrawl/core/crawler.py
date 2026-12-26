@@ -2,10 +2,13 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 import hashlib
+from html import unescape
 import math
 import os
 from pathlib import Path
+import re
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Union
+import unicodedata
 
 from pydantic.networks import HttpUrl
 from scraper import extract_base
@@ -19,7 +22,65 @@ from .tiers import LEGACY
 
 if TYPE_CHECKING:
     from requests import Response
-    from scraper import Diagnosis, Scraper
+    from scraper import Diagnosis, PageSoup, Scraper
+
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_AMBIGUOUS_CONTENT_RE = re.compile(r"<!--|<script\b|<style\b", re.IGNORECASE)
+_IMG_TAG_RE = re.compile(r"<img\b", re.IGNORECASE)
+
+
+def _has_visible_text(text: str) -> bool:
+    for ch in text:
+        if not ch.isspace() and unicodedata.category(ch) not in ("Cf", "Cc"):
+            return True
+    return False
+
+
+def _fast_has_visible_text(body: str) -> Optional[bool]:
+    """Return True/False when visible prose can be decided without a DOM parse, else None."""
+    if _AMBIGUOUS_CONTENT_RE.search(body):
+        return None
+    pos = 0
+    for match in _HTML_TAG_RE.finditer(body):
+        chunk = body[pos : match.start()]
+        if chunk:
+            if "<" in chunk:
+                return None
+            if "&" in chunk:
+                chunk = unescape(chunk)
+            if _has_visible_text(chunk):
+                return True
+        pos = match.end()
+    tail = body[pos:]
+    if tail:
+        if "<" in tail:
+            return None
+        if "&" in tail:
+            tail = unescape(tail)
+        if _has_visible_text(tail):
+            return True
+    return False
+
+
+def _soup_has_useful_content(soup: "PageSoup") -> bool:
+    from bs4 import Comment
+
+    for img in soup.select("img[src]"):
+        src = (img.get_attr("src") or "").strip()
+        if src:
+            return True
+    root = getattr(soup, "tag", soup)
+    if root is None:
+        return False
+    for node in getattr(root, "descendants", ()) or ():
+        if isinstance(node, Comment):
+            continue
+        parent = getattr(node, "parent", None)
+        if parent is not None and getattr(parent, "name", None) in ("script", "style"):
+            continue
+        if isinstance(node, str) and _has_visible_text(node):
+            return True
+    return False
 
 
 class Crawler(ABC):
@@ -340,13 +401,38 @@ class Crawler(ABC):
 
         chapter.title = format_title(chapter.title)
         chapter.body = (chapter.body or "").strip()
-        chapter.success = bool(chapter.body)
-        self._extract_images(chapter)
+        chapter.setdefault("images", {})
+        if not chapter.body:
+            chapter.success = False
+            return
 
-    def _extract_images(self, chapter: Chapter) -> None:
+        soup = self._extract_images(chapter, decompose=False)
+        try:
+            has_content = bool(chapter.images)
+            if not has_content:
+                fast = _fast_has_visible_text(chapter.body)
+                if fast is True:
+                    has_content = True
+                elif fast is False and not _IMG_TAG_RE.search(chapter.body):
+                    has_content = False
+                else:
+                    if soup is None:
+                        soup = self.scraper.make_soup(chapter.body)
+                    has_content = _soup_has_useful_content(soup)
+        finally:
+            if soup is not None:
+                soup.decompose()
+
+        if not has_content:
+            chapter.body = ""
+            chapter.success = False
+        else:
+            chapter.success = True
+
+    def _extract_images(self, chapter: Chapter, *, decompose: bool = True) -> Optional["PageSoup"]:
         chapter.setdefault("images", {})
         if ctx.config.crawler.ignore_images or not chapter.body:
-            return
+            return None
 
         soup = self.scraper.make_soup(chapter.body)
         for img in soup.select("img[src]"):
@@ -365,4 +451,7 @@ class Crawler(ABC):
 
         if chapter.images:
             chapter.body = soup.body.inner_html
-        soup.decompose()
+        if decompose:
+            soup.decompose()
+            return None
+        return soup

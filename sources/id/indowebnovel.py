@@ -52,5 +52,7 @@ class IndowebnovelCrawler(LegacyCrawler):
     def download_chapter_body(self, chapter):
         soup = self.get_soup(chapter["url"])
         contents = soup.select("div.content > div.container p, div.content div.reader p")
-        body = [str(p) for p in contents if p.text.strip()]
+        body = [str(p) for p in contents if p.text.strip() or p.find("img")]
+        if not body:
+            return ""
         return "<p>" + "</p><p>".join(body) + "</p>"

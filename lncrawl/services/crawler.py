@@ -280,7 +280,7 @@ class CrawlerService:
         extra = dict(**chapter.extra)
         extra[EMPTY_ATTEMPTS_KEY] = attempts
         chapter.extra = stamp(extra, crawler.version, crawler.tier)
-        chapter.is_done = attempts >= MAX_EMPTY_ATTEMPTS
+        chapter.is_done = False if is_workspace else attempts >= MAX_EMPTY_ATTEMPTS
 
         with ctx.db.session() as sess:
             sess.merge(chapter)
