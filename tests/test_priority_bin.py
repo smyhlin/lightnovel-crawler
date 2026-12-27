@@ -1,4 +1,5 @@
-from unittest.mock import patch
+from contextlib import closing
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -120,7 +121,6 @@ def test_novelbin_cc_does_not_publish_a_truncated_catalogue():
 
 
 def test_legacy_novelbin_me_uses_slug_archive_not_preview_or_theme_options():
-    crawler = NovelbinCrawler(origin="https://novelbin.me/")
     book = "https://novelbin.me/novel-book/voyagers-record"
     novel = Novel(url=book + "#list-chapter")
     search = PageSoup.create(
@@ -148,7 +148,10 @@ def test_legacy_novelbin_me_uses_slug_archive_not_preview_or_theme_options():
         book: page,
         "https://novelbin.me/ajax/chapter-archive?novelId=voyagers-record": archive,
     }
-    with patch.object(crawler.scraper, "get_soup", side_effect=pages.__getitem__):
+    # Replay the retired host without adding it back to the supported catalog.
+    scraper = Mock(origin="https://novelbin.me/")
+    scraper.get_soup.side_effect = pages.__getitem__
+    with closing(NovelbinCrawler(scraper=scraper)) as crawler:
         [hit] = crawler.search("Voyager")
         crawler.read_novel(novel)
 

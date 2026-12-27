@@ -1,0 +1,11 @@
+# Linux / CPython 3.12 or 3.14. Set UV_PROJECT_ENVIRONMENT to a disposable venv.
+# Sync the full project from uv.lock using an interpreter with cached artifacts:
+# uv sync --offline --frozen --no-dev --no-install-project --python 3.12.13
+# uv pip install --offline --python "$UV_PROJECT_ENVIRONMENT/bin/python" --no-deps -r tests/requirements-bench.txt
+# Both pytest and its child interpreters must use that same full environment,
+# not the Workspace dependency group or a PYTHONPATH-only dependency overlay.
+pytest==9.2.0
+iniconfig==2.3.1
+packaging==26.3
+pluggy==1.6.0
+pygments==2.20.0

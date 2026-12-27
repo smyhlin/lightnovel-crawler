@@ -367,6 +367,10 @@ finally:
         env = os.environ.copy()
         env["PYTHONPATH"] = str(repo_root)
         env["PYTHONHASHSEED"] = seed
+        env["LNCRAWL_DATA_PATH"] = str(seed_dir / "app")
+        env["PYTHON_DOTENV_DISABLED"] = "1"
+        env.pop("LNCRAWL_CONFIG", None)
+        env.pop("DATABASE_URL", None)
         proc = subprocess.run(
             [sys.executable, str(script), str(seed_dir)],
             env=env,

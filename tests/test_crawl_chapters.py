@@ -692,6 +692,9 @@ with (
     env = os.environ.copy()
     env["PYTHONPATH"] = str(repo_root)
     env["LNCRAWL_DATA_PATH"] = str(app_dir)
+    env["PYTHON_DOTENV_DISABLED"] = "1"
+    env.pop("DATABASE_URL", None)
+    env.pop("LNCRAWL_CONFIG", None)
     proc = subprocess.run(
         [sys.executable, str(script_path)],
         env=env,

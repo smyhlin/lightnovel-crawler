@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -19,12 +20,15 @@ def proxy(url, label):
     return ProxyExit(url=url, label=label, kind=ProxyKind.isp)
 
 
-def test_additive_save_preserves_assignments_and_uses_new_proxy(monkeypatch):
+def test_additive_save_preserves_assignments_and_uses_new_proxy(monkeypatch, tmp_path):
     config = Config()
     config.crawler.enable_proxy = True
+    config.crawler.can_use_browser = False
     config.crawler.spread_across_exits = True
-    config.crawler.proxies = [proxy("http://proxy-a.test:8000", "a"), proxy("http://proxy-b.test:8000", "b")]
-    config.save = Mock()
+    config.crawler.proxies = [
+        proxy("http://proxy-a.test:8000", "a"),
+        proxy("http://proxy-b.test:8000", "b"),
+    ]
     monkeypatch.setattr(ctx, "config", config)
 
     service = ScraperService()
@@ -38,19 +42,26 @@ def test_additive_save_preserves_assignments_and_uses_new_proxy(monkeypatch):
     monkeypatch.setattr(service, "_spawn", spawn)
     before = service.states()
     # Consumer-visible assignment: sessions draw states round-robin.
-    made = []
-    monkeypatch.setattr(scraper_lib, "Scraper", lambda **kwargs: made.append(kwargs) or SimpleNamespace(**kwargs))
-    old_sessions = [service._session("https://one.test", 0, object()), service._session("https://two.test", 0, object())]
+    monkeypatch.setattr(scraper_lib, "Scraper", SimpleNamespace)
+    old_sessions = [service.open("https://one.test"), service.open("https://two.test")]
     old_assignments = [session.state for session in old_sessions]
     assert old_assignments == before
 
     service.proxies = lambda: []
-    result = service.set_proxies(config.crawler.proxies + [proxy("http://proxy-c.test:8000", "c")])
+    new_proxy = proxy("http://proxy-c.test:8000", "c")
+    config.config_file = tmp_path / "config.json"
+    result = service.set_proxies(config.crawler.proxies + [new_proxy])
 
     assert result == []
-    assert config.save.call_count == 1
+    saved = json.loads(config.config_file.read_text(encoding="utf-8"))
+    assert [entry["url"] for entry in saved["crawler"]["proxies"]] == [
+        "http://proxy-a.test:8000",
+        "http://proxy-b.test:8000",
+        new_proxy.url,
+    ]
     assert service.states()[:2] == before
-    new_session = service._session("https://three.test", 0, object())
+    new_session = service.open("https://three.test")
     assert new_session.state is spawned[-1]
+    assert new_session.state.configured_exits[0].url == new_proxy.url
     assert new_session.state not in old_assignments
     assert [session.state for session in old_sessions] == old_assignments
