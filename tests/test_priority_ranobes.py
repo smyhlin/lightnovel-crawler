@@ -56,7 +56,7 @@ def test_native_search_keeps_useful_metadata_without_guessing_a_count(crawler):
     with patch.object(crawler.scraper, "get_soup", return_value=page) as fetch:
         first, second = list(crawler.search(" The Story + sequel/extra "))
 
-    fetch.assert_called_once_with(f"{_TOP}/search/The+Story+%2B+sequel%2Fextra/")
+    fetch.assert_called_once_with(f"{_NET}/search/The+Story+%2B+sequel%2Fextra/")
     assert (first.title, first.url, first.info) == ("The Story", _BOOK, "Afterword")
     assert first.metadata == {
         "cover_url": f"{_NET}/uploads/cover.jpg",

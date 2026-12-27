@@ -36,7 +36,7 @@ class _CommonSourceInfo(BaseModel):
     @computed_field  # type: ignore[misc]
     @property
     def github_url(self) -> str:
-        return f"https://github.com/lncrawl/lightnovel-crawler/blob/dev/{self.file_path.strip('/')}"
+        return f"https://github.com/smyhlin/lightnovel-crawler/blob/dev/{self.file_path.strip('/')}"
 
 
 class CrawlerInfo(_CommonSourceInfo):

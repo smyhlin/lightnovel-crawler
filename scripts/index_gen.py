@@ -50,7 +50,7 @@ REJECTED_SOURCE_LIST_QUE = "<!-- auto generated rejected sources list -->"
 SOURCE_COUNT_QUE = "<!-- auto generated source count -->"
 HELP_RESULT_QUE = "<!-- auto generated command line output -->"
 
-REPO_OWNER = "lncrawl"
+REPO_OWNER = "smyhlin"
 REPO_NAME = "lightnovel-crawler"
 REPO_URL = f"https://github.com/{REPO_OWNER}/{REPO_NAME}"
 FILE_DOWNLOAD_URL = f"https://raw.githubusercontent.com/{REPO_OWNER}/{REPO_NAME}"
@@ -271,7 +271,7 @@ index_file_content = json.dumps(INDEX_DATA, indent=2, ensure_ascii=False).encode
 INDEX_FILE.write_bytes(index_file_content)
 
 minified_index_file_content = json.dumps(INDEX_DATA, ensure_ascii=False).encode()
-INDEX_ZIP_FILE.write_bytes(gzip.compress(minified_index_file_content))
+INDEX_ZIP_FILE.write_bytes(gzip.compress(minified_index_file_content, mtime=0))
 
 username_cache_content = json.dumps(username_cache, indent=2, ensure_ascii=False).encode()
 CONTRIB_CACHE_FILE.write_bytes(username_cache_content)

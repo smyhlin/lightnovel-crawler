@@ -784,7 +784,7 @@ class CrawlerConfig(_Section):
         Where the app downloads the official list of site sources from. This is built in and does
         not appear in your settings file.
         """
-        return "https://raw.githubusercontent.com/lncrawl/lightnovel-crawler/dev/sources/_index.zip"
+        return "https://raw.githubusercontent.com/smyhlin/lightnovel-crawler/dev/sources/_index.zip"
 
     @property
     def ignore_images(self) -> bool:
