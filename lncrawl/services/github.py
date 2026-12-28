@@ -4,7 +4,7 @@ import io
 import logging
 from pathlib import Path
 import time
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
 from ..context import ctx
 from ..dao import User
@@ -32,16 +32,25 @@ class GitHubService:
                 compressed = ctx.http.get(index_url)
                 with gzip.GzipFile(fileobj=io.BytesIO(compressed), mode="rb") as fp:
                     json_str = fp.read().decode()
-                    self._last_index_fetch = time.monotonic()
                     self._index = CrawlerIndex.model_validate_json(json_str)
+                    self._last_index_fetch = time.monotonic()
             return self._index
 
     def download_online_source(self, file_path: str) -> None:
         with self._lock:
-            user_sources = ctx.config.crawler.user_sources.parent
-            dst_file = user_sources / file_path
+            parts = file_path.split("/")
+            if (
+                parts[0] != "sources"
+                or not file_path.endswith(".py")
+                or any(part in ("", ".", "..") or "\\" in part or ":" in part for part in parts)
+            ):
+                raise ValueError("Expected an adapter path under sources/")
+            root = ctx.config.crawler.user_sources.resolve()
+            dst_file = root.joinpath(*parts[1:]).resolve()
+            if not dst_file.is_relative_to(root):
+                raise ValueError("Adapter destination escapes the user source directory")
             index_url = ctx.config.crawler.index_file_download_url
-            raw_url = urljoin(index_url, f"../{file_path}")
+            raw_url = urljoin(index_url, f"../{quote(file_path)}")
             ctx.http.download(raw_url, dst_file)
 
     def get_source_code(self, domain: str) -> str:

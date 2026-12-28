@@ -56,7 +56,6 @@ REPO_URL = f"https://github.com/{REPO_OWNER}/{REPO_NAME}"
 
 session = httpx.Client(
     http2=True,
-    verify=False,
     follow_redirects=True,
 )
 
@@ -116,21 +115,21 @@ def call_github_api(url):
         github_cache_event[url].wait()
         return github_cache_result[url]
 
-    github_cache_event[url] = Event()
-    for _ in range(3):
-        resp = session.get(url)
-        if resp.status_code == 200:
+    ready = github_cache_event[url] = Event()
+    try:
+        for attempt in range(3):
+            resp = session.get(url)
+            if resp.status_code == 403 and "X-RateLimit-Reset" in resp.headers and attempt < 2:
+                reset_time = int(resp.headers["X-RateLimit-Reset"])
+                sleep_seconds = max(0, reset_time - time.time()) + 1
+                logger.info(f"[dim]Waiting {sleep_seconds:.0f} seconds[/dim]")
+                time.sleep(sleep_seconds)
+                continue
+            resp.raise_for_status()
             github_cache_result[url] = resp.json()
-        elif resp.status_code == 403 and "X-RateLimit-Reset" in resp.headers:
-            reset_time = int(resp.headers["X-RateLimit-Reset"])
-            sleep_seconds = max(0, reset_time - time.time()) + 1
-            logger.info(f"[dim]Waiting {sleep_seconds:.0f} seconds[/dim]")
-            time.sleep(sleep_seconds)
-        else:
-            break
-
-    github_cache_event[url].set()
-    return github_cache_result[url]
+            return github_cache_result[url]
+    finally:
+        ready.set()
 
 
 logger.info("Loading sources")
@@ -167,9 +166,11 @@ def search_user_by(query):
 def git_history(file_path, sep="|~|") -> List[Dict[Any, Any]]:
     result = []
     try:
-        # cmd = f'git log -1 --diff-filter=ACMT --pretty="%at{sep}%aN{sep}%aE{sep}%s" "{file_path}"'
-        cmd = f'git log --follow --diff-filter=ACMT --pretty="%at{sep}%aN{sep}%aE{sep}%s" "{file_path}"'
-        logs = subprocess.check_output(cmd, shell=True).decode("utf-8").strip()
+        cmd = [
+            "git", "log", "--follow", "--diff-filter=ACMT",
+            f"--pretty=%at{sep}%aN{sep}%aE{sep}%s", "--", file_path,
+        ]
+        logs = subprocess.check_output(cmd, cwd=WORKDIR).decode("utf-8").strip()
         for line in logs.splitlines(False):
             rows = line.strip().split(sep, maxsplit=4)
             if len(rows) == 4:
