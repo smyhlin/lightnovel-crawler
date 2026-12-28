@@ -27,7 +27,7 @@ This fork of [`lncrawl/lightnovel-crawler`](https://github.com/lncrawl/lightnove
 
 ## Headless Worker (Docker)
 
-Use `Dockerfile.workspace` from the root of the [v4.14.0-ranobe.3 checkout](https://github.com/smyhlin/lightnovel-crawler/tree/v4.14.0-ranobe.3). The regular Python distributions retain upstream version `4.14.0`; they do not replace the headless image. Verify downloaded artifacts against `SHA256SUMS` from the same release.
+Use `Dockerfile.workspace` from the root of the [v4.14.0-ranobe.4 checkout](https://github.com/smyhlin/lightnovel-crawler/tree/v4.14.0-ranobe.4). The wheel and source distribution on [GitHub Releases](https://github.com/smyhlin/lightnovel-crawler/releases/tag/v4.14.0-ranobe.4) retain Python package version `4.14.0`; they do not replace the headless image. Verify both downloads with `sha256sum -c SHA256SUMS` using the checksum file from the same release.
 
 ```bash
 docker build -f Dockerfile.workspace -t ranobe-lncrawl .
@@ -65,7 +65,7 @@ For Docker Compose, set `build.context` to this checkout and `build.dockerfile` 
 
 ## Source Catalog
 
-The table below is a historical snapshot of source coverage, not a live availability guarantee. The bundled index predates several source removals. On this tag, `dev check-sources` loads 429 crawlers but reports 36 stale index entries and 19 unindexed crawlers. The command checks local imports, not network reachability.
+The table below is a historical snapshot, not the current catalog or a live availability guarantee. The refreshed index in `v4.14.0-ranobe.4` contains 429 crawler records and 336 supported URLs. `dev check-sources` checks local imports, not network reachability.
 
 | Language | Total | Searchable | Highlights |
 | --- | ---: | ---: | --- |
@@ -85,7 +85,7 @@ The table below is a historical snapshot of source coverage, not a live availabi
 | Korean (`ko`) | 1 | 1 | `novel.naver.com` (`best` & `challenge`) |
 | **Total** | **489** | **155** | |
 
-See [`SOURCES.md`](SOURCES.md) for the full upstream-generated table (run `python scripts/index_gen.py` to regenerate after bulk source changes).
+See the [bundled source index](https://github.com/smyhlin/lightnovel-crawler/blob/v4.14.0-ranobe.4/sources/_index.json) for the exact catalog shipped with this release.
 
 ---
 
@@ -142,6 +142,33 @@ python -m lncrawl dev check-sources
 # Update locked workspace dependencies for Python 3.14
 uv lock --python 3.14
 ```
+
+### Publishing a fork release
+
+Fork releases are published manually to GitHub only. Push the reviewed `v4.14.0-ranobe.N` tag to this fork, then build from a fresh checkout of that exact tag. Do not bump `lncrawl/VERSION`, use `make push-tag`, or publish to PyPI or a container registry.
+
+```bash
+set -e
+tag=v4.14.0-ranobe.4
+repo=smyhlin/lightnovel-crawler
+test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$tag^{commit}")"
+dist=$(mktemp -d)
+uv build --no-sources --out-dir "$dist"
+wheel=lightnovel_crawler-4.14.0-py3-none-any.whl
+sdist=lightnovel_crawler-4.14.0.tar.gz
+(cd "$dist" && sha256sum "$wheel" "$sdist" > SHA256SUMS)
+awk -v version="${tag#v}" '
+  index($0, "## [" version "]") == 1 { section=1; next }
+  section && /^## \[/ { exit }
+  section { print }
+' CHANGELOG.md > "$dist/release-notes.md"
+test -s "$dist/release-notes.md"
+gh release create "$tag" --repo "$repo" --verify-tag --draft \
+  --title "Ranobe Crawler $tag" --notes-file "$dist/release-notes.md" \
+  "$dist/$wheel" "$dist/$sdist" "$dist/SHA256SUMS"
+```
+
+Verify the draft's three assets and checksums before publishing it on GitHub. The upstream tag workflow does not run for Ranobe tags.
 
 ---
 

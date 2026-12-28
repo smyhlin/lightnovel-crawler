@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.14.0-ranobe.4] - 2026-12-28
+
+### Fixed
+
+- Refresh the bundled source catalog and fetch standalone catalog updates and adapters from the fork. Index regeneration preserves published adapter versions and leaves the handwritten README alone.
+
+### Packaging
+
+- Publish the wheel, source distribution, and `SHA256SUMS` manually on GitHub. The Python package remains `4.14.0`; `v4.14.0-ranobe.4` does not run the upstream release workflow. Build the headless image separately from the tagged checkout with `Dockerfile.workspace`.
+
 ## [4.14.0-ranobe.3] - 2026-12-26
 
 ### Fixed

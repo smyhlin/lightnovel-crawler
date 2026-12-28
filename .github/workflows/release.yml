@@ -5,13 +5,16 @@ on:
   push:
     tags:
       - "v*"
+      - "!v*-ranobe.*"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref_name }}
   cancel-in-progress: true
 
 jobs:
+  # These are the two entry jobs; every publishing job depends on them.
   validate:
+    if: github.repository == 'lncrawl/lightnovel-crawler'
     uses: ./.github/workflows/lint.yml
     with:
       run_crawl_test: true
@@ -19,6 +22,7 @@ jobs:
       contents: read
 
   sync-web:
+    if: github.repository == 'lncrawl/lightnovel-crawler'
     uses: ./.github/workflows/web.yml
     permissions:
       contents: write

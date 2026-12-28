@@ -4,6 +4,7 @@ import io
 import logging
 from pathlib import Path
 import time
+from urllib.parse import urljoin
 
 from ..context import ctx
 from ..dao import User
@@ -27,7 +28,7 @@ class GitHubService:
     def fetch_online_source(self, ignore_cache=False) -> CrawlerIndex:
         with self._lock:
             if ignore_cache or time.monotonic() - self._last_index_fetch > 60:
-                index_url = GithubClient.get_remote_raw_link("sources/_index.zip")
+                index_url = ctx.config.crawler.index_file_download_url
                 compressed = ctx.http.get(index_url)
                 with gzip.GzipFile(fileobj=io.BytesIO(compressed), mode="rb") as fp:
                     json_str = fp.read().decode()
@@ -39,7 +40,8 @@ class GitHubService:
         with self._lock:
             user_sources = ctx.config.crawler.user_sources.parent
             dst_file = user_sources / file_path
-            raw_url = GithubClient.get_remote_raw_link(file_path)
+            index_url = ctx.config.crawler.index_file_download_url
+            raw_url = urljoin(index_url, f"../{file_path}")
             ctx.http.download(raw_url, dst_file)
 
     def get_source_code(self, domain: str) -> str:

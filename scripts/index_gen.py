@@ -9,7 +9,6 @@ import json
 import logging
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 from threading import Event
@@ -43,18 +42,13 @@ INDEX_FILE = SOURCES_FOLDER / "_index.json"
 INDEX_ZIP_FILE = SOURCES_FOLDER / "_index.zip"
 CONTRIB_CACHE_FILE = WORKDIR / ".github" / "contribs.json"
 
-README_FILE = WORKDIR / "README.md"
 SOURCES_DOC_FILE = WORKDIR / "SOURCES.md"
 SUPPORTED_SOURCE_LIST_QUE = "<!-- auto generated supported sources list -->"
 REJECTED_SOURCE_LIST_QUE = "<!-- auto generated rejected sources list -->"
-SOURCE_COUNT_QUE = "<!-- auto generated source count -->"
-HELP_RESULT_QUE = "<!-- auto generated command line output -->"
 
 REPO_OWNER = "smyhlin"
 REPO_NAME = "lightnovel-crawler"
 REPO_URL = f"https://github.com/{REPO_OWNER}/{REPO_NAME}"
-FILE_DOWNLOAD_URL = f"https://raw.githubusercontent.com/{REPO_OWNER}/{REPO_NAME}"
-WHEEL_RELEASE_URL = f"{REPO_URL}/releases/download/v%s/lightnovel_crawler-%s-py3-none-any.whl"
 
 # =========================================================================================== #
 # The index data
@@ -97,6 +91,13 @@ except Exception:
 # =========================================================================================== #
 
 assert SOURCES_FOLDER.is_dir()
+
+# Adapter metadata can be released after its last file commit. Do not roll
+# published versions back when regenerating from file history.
+published_versions = {
+    crawler_id: info["version"]
+    for crawler_id, info in json.loads(INDEX_FILE.read_bytes())["crawlers"].items()
+}
 
 # Current git branch
 try:
@@ -227,9 +228,11 @@ def process_info(info: CrawlerInfo):
     logger.info(f"[cyan]{info.id}[/cyan] {info.file_path}")
     history = git_history(info.file_path)
     if history:
-        info.version = history[0]["time"]
+        info.version = max(history[0]["time"], published_versions.get(info.id, 0))
         info.total_commits = len(history)
         info.contributors = process_contributors(history)
+    else:
+        info.version = published_versions.get(info.id, info.version)
 
     INDEX_DATA["crawlers"][info.id] = info.model_dump()
     for url in info.base_urls:
@@ -387,43 +390,3 @@ sources_text = REJECTED_SOURCE_LIST_QUE.join([before, rejected, after])
 
 logger.info("Generated rejected sources list.")
 SOURCES_DOC_FILE.write_bytes(sources_text.encode())
-
-# =========================================================================================== #
-# Update README.md
-# =========================================================================================== #
-
-with open(README_FILE, encoding="utf8") as fp:
-    readme_text = fp.read()
-
-language_count = len([code for code in grouped_supported if code])
-
-before, count_text, after = readme_text.split(SOURCE_COUNT_QUE)
-count_text = "\n\n"
-count_text += "Currently **%d sources** across %d languages, served by **%d crawlers**." % (
-    len(INDEX_DATA["supported"]),
-    language_count,
-    len(INDEX_DATA["crawlers"]),
-)
-count_text += "\n\n"
-readme_text = SOURCE_COUNT_QUE.join([before, count_text, after])
-
-logger.info("Generated source count.")
-
-before, help_text, after = readme_text.split(HELP_RESULT_QUE)
-
-output = subprocess.check_output(
-    [sys.executable, "lncrawl", "-h"],
-    cwd=WORKDIR,
-).decode("utf-8")
-output = re.sub(r"\x1b\[[0-9;\r]*m", "", output.strip())
-
-help_text = "\n\n"
-help_text += "```text\n"
-help_text += "$ lncrawl -h\n"
-help_text += output
-help_text += "\n```\n\n"
-
-readme_text = HELP_RESULT_QUE.join([before, help_text, after])
-
-logger.info("Generated help command output.")
-README_FILE.write_bytes(readme_text.encode())
